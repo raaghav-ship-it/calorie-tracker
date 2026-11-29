@@ -94,11 +94,12 @@
         appsScriptUrl: saved.appsScriptUrl || '',
         pin: saved.pin || '',
         sheetUrl: saved.sheetUrl || DEFAULT_SHEET_URL,
+        primaryModel: saved.primaryModel || '',
         theme: saved.theme || 'auto',
         demoMode: saved.demoMode !== undefined ? Boolean(saved.demoMode) : !saved.appsScriptUrl
       };
     } catch (_) {
-      return { appsScriptUrl: '', pin: '', sheetUrl: DEFAULT_SHEET_URL, theme: 'auto', demoMode: true };
+      return { appsScriptUrl: '', pin: '', sheetUrl: DEFAULT_SHEET_URL, primaryModel: '', theme: 'auto', demoMode: true };
     }
   }
 
@@ -457,8 +458,9 @@
     renderHeaderStatus();
     try {
       const data = await apiGet('bootstrap', { date: state.selectedDate });
-      if (data.sheetUrl) {
-        state.cfg.sheetUrl = data.sheetUrl;
+      if (data.sheetUrl || data.primaryModel) {
+        if (data.sheetUrl) state.cfg.sheetUrl = data.sheetUrl;
+        if (data.primaryModel) state.cfg.primaryModel = data.primaryModel;
         saveConfig(state.cfg);
       }
       state.targets = data.targets || state.targets;
@@ -1055,7 +1057,7 @@
 
         <div class="${isLive ? 'banner-info' : 'banner-warn'}">
           ${isLive
-            ? 'Connected to your Google Sheet via Apps Script. Photos are analyzed by your free-tier Gemini Flash key.'
+            ? `Connected to your Google Sheet via Apps Script. Active AI model: <strong>${esc(state.cfg.primaryModel || 'Gemini AI')}</strong>.`
             : 'Currently running in offline Demo Mode. Connect your Apps Script URL + PIN below to scan real food photos with Gemini and log to your Google Sheet.'}
         </div>
 
@@ -1225,9 +1227,12 @@
 
     let resultsSection = '';
     if (m.analyzing) {
+      const activeModelLabel = (state.cfg.demoMode || !state.cfg.appsScriptUrl)
+        ? 'Demo Analyzer'
+        : esc(state.cfg.primaryModel || 'Gemini AI');
       resultsSection = `
         <div class="banner-info">
-          <strong>Scanning meal with ${state.cfg.demoMode || !state.cfg.appsScriptUrl ? 'Demo Analyzer' : 'Gemini 3.8 Flash'}...</strong>
+          <strong>Scanning meal with ${activeModelLabel}...</strong>
           Please wait a moment.
         </div>
       `;
@@ -1267,6 +1272,7 @@
           <div>
             <div style="font-size:12px; color:var(--muted);">Total (${esc(m.mealType)})</div>
             <div class="tabular" style="font-size:18px; font-weight:800;">${totals.calories} kcal</div>
+            ${m.modelUsed ? `<div style="font-size:12px; color:var(--muted);">Model: <strong>${esc(m.modelUsed)}</strong></div>` : ''}
           </div>
           <div class="tabular" style="text-align:right; font-size:12px; color:var(--muted);">
             <div>P ${totals.protein}g · C ${totals.carbs}g</div>
@@ -1356,7 +1362,7 @@
       </div>
 
       <button type="button" class="btn ${m.items && m.items.length ? 'btn-secondary' : 'btn-primary'} btn-full" id="btn-run-analyze" ${m.analyzing ? 'disabled' : ''}>
-        ${m.items && m.items.length ? 'Re-Analyze with AI' : 'Analyze with Gemini Flash'}
+        ${m.items && m.items.length ? 'Re-Analyze with AI' : (state.cfg.demoMode || !state.cfg.appsScriptUrl ? 'Analyze Meal (Demo)' : 'Analyze with ' + esc(state.cfg.primaryModel || 'Gemini AI'))}
       </button>
 
       ${resultsSection}
@@ -1374,6 +1380,7 @@
       mealType: mealType || defaultSlotByHour(),
       title: '',
       assumptions: '',
+      modelUsed: '',
       items: [],
       analyzing: false,
       saving: false,
@@ -1412,6 +1419,11 @@
       }
 
       const a = res.analysis || {};
+      m.modelUsed = res.modelUsed || '';
+      if (!(state.cfg.demoMode || !state.cfg.appsScriptUrl) && res.modelUsed) {
+        state.cfg.primaryModel = res.modelUsed;
+        saveConfig(state.cfg);
+      }
       m.title = a.title || m.note || 'Logged Meal';
       if (a.suggestedMealType && SLOTS.includes(a.suggestedMealType) && !m.slotLocked) {
         m.mealType = a.suggestedMealType;
@@ -1686,6 +1698,7 @@
           const health = await apiGet('health');
           state.cfg.demoMode = false;
           if (health.sheetUrl) state.cfg.sheetUrl = health.sheetUrl;
+          if (health.primaryModel) state.cfg.primaryModel = health.primaryModel;
           saveConfig(state.cfg);
           showToast(
             health.geminiConfigured

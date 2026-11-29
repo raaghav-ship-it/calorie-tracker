@@ -44,6 +44,7 @@ function doGet(e) {
         ok: true,
         date: targetDate,
         sheetUrl: ss.getUrl(),
+        primaryModel: props.getProperty('GEMINI_MODEL') || DEFAULT_PRIMARY_MODEL,
         targets: readTargets_(ss),
         meals: readMealsForDate_(ss, targetDate, tz),
         dailySeries: readDailySeries_(ss, tz, 14),
