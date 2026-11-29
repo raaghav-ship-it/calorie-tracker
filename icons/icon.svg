@@ -1,16 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#059669"/>
-      <stop offset="100%" stop-color="#0F172A"/>
+    <linearGradient id="iosGlassBg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A84FF"/>
+      <stop offset="100%" stop-color="#5E5CE6"/>
+    </linearGradient>
+    <linearGradient id="ringSheen" x1="110" y1="100" x2="410" y2="410" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#63E6E2" stop-opacity="0.88"/>
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <circle cx="256" cy="256" r="154" stroke="#34D399" stroke-opacity="0.28" stroke-width="24"/>
-  <path d="M256 102 A154 154 0 1 1 118 325" stroke="#34D399" stroke-width="24" stroke-linecap="round"/>
-  <rect x="156" y="182" width="200" height="148" rx="34" fill="#F8FAFC" fill-opacity="0.96"/>
-  <path d="M210 182 L226 156 H286 L302 182 Z" fill="#F8FAFC" fill-opacity="0.96"/>
-  <circle cx="256" cy="256" r="46" fill="#0F172A"/>
-  <circle cx="256" cy="256" r="24" fill="#10B981"/>
-  <circle cx="318" cy="212" r="10" fill="#10B981"/>
+  <rect width="512" height="512" rx="116" fill="url(#iosGlassBg)"/>
+  <rect x="22" y="22" width="468" height="468" rx="98" stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="4"/>
+  <circle cx="256" cy="256" r="154" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="22"/>
+  <path d="M256 102 A154 154 0 1 1 118 325" stroke="url(#ringSheen)" stroke-width="22" stroke-linecap="round"/>
+  <rect x="156" y="182" width="200" height="148" rx="36" fill="#FFFFFF" fill-opacity="0.92"/>
+  <path d="M210 182 L226 156 H286 L302 182 Z" fill="#FFFFFF" fill-opacity="0.92"/>
+  <circle cx="256" cy="256" r="46" fill="#090A0F"/>
+  <circle cx="256" cy="256" r="24" fill="#0A84FF"/>
+  <circle cx="318" cy="212" r="10" fill="#00C7BE"/>
 </svg>

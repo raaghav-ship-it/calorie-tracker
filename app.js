@@ -70,18 +70,22 @@
   }
 
   // --------------------------------------------------------------------------
-  // SVG PLATE ART (Fallback when meal has no local photo thumbnail)
+  // SVG PLATE ART & ICONS
   // --------------------------------------------------------------------------
   function mealSvgDataUri(slot) {
     const map = {
-      Breakfast: ['#fbbf24', '#10b981'],
-      Lunch: ['#38bdf8', '#10b981'],
-      Snacks: ['#a78bfa', '#f472b6'],
-      Dinner: ['#10b981', '#38bdf8']
+      Breakfast: ['#FF9500', '#007AFF'],
+      Lunch: ['#007AFF', '#00C7BE'],
+      Snacks: ['#5856D6', '#30B0C7'],
+      Dinner: ['#00C7BE', '#007AFF']
     };
     const [c1, c2] = map[slot] || map.Dinner;
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1e293b"/><circle cx="32" cy="32" r="21" fill="none" stroke="${c1}" stroke-width="3" stroke-opacity="0.7"/><circle cx="25" cy="27" r="7" fill="${c1}"/><circle cx="39" cy="27" r="6" fill="${c2}"/><circle cx="32" cy="40" r="7.5" fill="${c1}" fill-opacity="0.75"/></svg>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#161822"/><circle cx="32" cy="32" r="21" fill="none" stroke="${c1}" stroke-width="3" stroke-opacity="0.72"/><circle cx="25" cy="27" r="7" fill="${c1}"/><circle cx="39" cy="27" r="6" fill="${c2}"/><circle cx="32" cy="40" r="7.5" fill="${c1}" fill-opacity="0.78"/></svg>`;
     return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+  }
+
+  function trashIconSvg() {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`;
   }
 
   // --------------------------------------------------------------------------
@@ -667,23 +671,30 @@
         : slotMeals.map(m => {
             const imgSrc = thumbs.get(m.id) || mealSvgDataUri(m.mealType);
             return `
-              <div class="meal-item-card">
-                <div class="meal-top">
-                  <img class="meal-thumb" src="${imgSrc}" alt="${esc(m.title)}" />
-                  <div class="meal-info">
-                    <div class="meal-title-row">
-                      <h4 class="meal-title">${esc(m.title)}</h4>
-                      <span class="meal-kcal tabular">${Math.round(m.calories)} kcal</span>
-                    </div>
-                    <p class="meal-foods">${esc(m.foodItems)}</p>
-                    ${m.notes ? `<span class="meal-note-tag">“${esc(m.notes)}”</span>` : ''}
-                  </div>
+              <div class="swipe-row" data-swipe-kind="meal" data-swipe-id="${esc(m.id)}">
+                <div class="swipe-actions">
+                  <button class="swipe-delete-btn" data-delete-meal="${esc(m.id)}" type="button">
+                    ${trashIconSvg()}
+                    <span>Delete</span>
+                  </button>
                 </div>
-                <div class="meal-footer">
-                  <span class="meal-macros tabular">
-                    ${esc(m.time)} · P ${round1(m.protein)}g · C ${round1(m.carbs)}g · F ${round1(m.fat)}g · Fib ${round1(m.fiber)}g
-                  </span>
-                  <button class="meal-del-btn" data-delete-meal="${esc(m.id)}" type="button">Delete</button>
+                <div class="swipe-content meal-item-card">
+                  <div class="meal-top">
+                    <img class="meal-thumb" src="${imgSrc}" alt="${esc(m.title)}" />
+                    <div class="meal-info">
+                      <div class="meal-title-row">
+                        <h4 class="meal-title">${esc(m.title)}</h4>
+                        <span class="meal-kcal tabular">${Math.round(m.calories)} kcal</span>
+                      </div>
+                      <p class="meal-foods">${esc(m.foodItems)}</p>
+                      ${m.notes ? `<span class="meal-note-tag">“${esc(m.notes)}”</span>` : ''}
+                    </div>
+                  </div>
+                  <div class="meal-footer">
+                    <span class="meal-macros tabular">
+                      ${esc(m.time)} · P ${round1(m.protein)}g · C ${round1(m.carbs)}g · F ${round1(m.fat)}g · Fib ${round1(m.fiber)}g
+                    </span>
+                  </div>
                 </div>
               </div>
             `;
@@ -760,6 +771,8 @@
         </div>
       </section>
 
+      ${state.meals.length ? `<div class="swipe-hint-bar"><span>‹ Swipe left on any meal to delete</span></div>` : ''}
+
       ${slotsHtml}
     `;
   }
@@ -824,7 +837,7 @@
         <g class="weight-dot" data-w-idx="${i}" style="cursor:pointer;">
           <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="12" fill="transparent"/>
           <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${active ? 5.5 : 3.8}"
-            fill="${active ? 'var(--text)' : 'var(--primary)'}" stroke="var(--primary)" stroke-width="2"/>
+            fill="${active ? 'var(--text)' : 'var(--accent-weight)'}" stroke="var(--accent-weight)" stroke-width="2"/>
         </g>
       `;
     }).join('');
@@ -842,14 +855,14 @@
       <svg class="chart-svg" viewBox="0 0 ${W} ${H}">
         <defs>
           <linearGradient id="wGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#10b981" stop-opacity="0.28"/>
-            <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+            <stop offset="0%" stop-color="#00C7BE" stop-opacity="0.32"/>
+            <stop offset="100%" stop-color="#007AFF" stop-opacity="0"/>
           </linearGradient>
         </defs>
         ${gridHtml}
         ${goalLine}
         ${areaPath ? `<path d="${areaPath}" fill="url(#wGrad)"/>` : ''}
-        ${coords.length > 1 ? `<path d="${linePath}" fill="none" stroke="var(--primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
+        ${coords.length > 1 ? `<path d="${linePath}" fill="none" stroke="var(--accent-weight)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
         ${dotsHtml}
         ${xLabels}
       </svg>
@@ -943,13 +956,21 @@
       : 0;
 
     const historyRows = sortedWeights.slice().reverse().slice(0, 12).map(w => `
-      <div class="weight-row">
-        <div>
-          <strong class="tabular">${w.weightKg} kg</strong>
-          <span style="color: var(--muted); font-size: 12px; margin-left: 8px;">${esc(w.date)}</span>
-          ${w.note ? `<div style="color: var(--muted); font-size: 12px;">${esc(w.note)}</div>` : ''}
+      <div class="swipe-row" data-swipe-kind="weight" data-swipe-id="${esc(w.date)}">
+        <div class="swipe-actions">
+          <button class="swipe-delete-btn" data-del-weight="${esc(w.date)}" type="button">
+            ${trashIconSvg()}
+            <span>Delete</span>
+          </button>
         </div>
-        <button class="meal-del-btn" data-del-weight="${esc(w.date)}" type="button">Delete</button>
+        <div class="swipe-content weight-row">
+          <div>
+            <strong class="tabular">${w.weightKg} kg</strong>
+            <span style="color: var(--muted); font-size: 12px; margin-left: 8px;">${esc(w.date)}</span>
+            ${w.note ? `<div style="color: var(--muted); font-size: 12px;">${esc(w.note)}</div>` : ''}
+          </div>
+          <span style="color: var(--muted); font-size: 12px;">‹</span>
+        </div>
       </div>
     `).join('');
 
@@ -970,7 +991,7 @@
           </div>
           <div class="kpi-box">
             <span class="kpi-label">vs Prev</span>
-            <span class="kpi-val tabular" style="color:${delta !== null && delta <= 0 ? 'var(--primary)' : 'var(--text)'};">
+            <span class="kpi-val tabular" style="color:${delta !== null && delta <= 0 ? 'var(--accent-weight)' : 'var(--text)'};">
               ${delta === null ? '—' : `${delta > 0 ? '+' : ''}${delta} kg`}
             </span>
           </div>
@@ -1033,7 +1054,10 @@
       <!-- Recent Weight History -->
       ${sortedWeights.length ? `
         <section class="card">
-          <h3 style="margin:0; font-size:15px;">Recent Weight Entries</h3>
+          <div class="section-header">
+            <h3 style="margin:0; font-size:15px;">Recent Weight Entries</h3>
+            <span style="font-size:12px; color:var(--muted);">Swipe left to delete</span>
+          </div>
           <div class="weight-list">${historyRows}</div>
         </section>
       ` : ''}
@@ -1518,6 +1542,112 @@
     }
   }
 
+  function wireSwipeToDelete(main) {
+    let active = null;
+    let suppressClick = false;
+
+    function closeAll(exceptRow) {
+      main.querySelectorAll('.swipe-row.open').forEach(r => {
+        if (r === exceptRow) return;
+        const c = r.querySelector('.swipe-content');
+        if (c) c.style.transform = 'translate3d(0, 0, 0)';
+        r.classList.remove('open', 'swiping');
+      });
+    }
+
+    main.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.swipe-actions')) return;
+      const row = e.target.closest('.swipe-row');
+      closeAll(row);
+      if (!row) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      const content = row.querySelector('.swipe-content');
+      if (!content) return;
+      const baseOffset = row.classList.contains('open') ? -88 : 0;
+
+      active = {
+        row,
+        content,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        baseOffset,
+        offset: baseOffset,
+        locked: false,
+        cancelled: false,
+        width: row.getBoundingClientRect().width || 320
+      };
+    });
+
+    main.addEventListener('pointermove', (e) => {
+      if (!active || active.cancelled || e.pointerId !== active.pointerId) return;
+      const dx = e.clientX - active.startX;
+      const dy = e.clientY - active.startY;
+
+      if (!active.locked) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) {
+          active.cancelled = true;
+          return;
+        }
+        if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          active.locked = true;
+          active.row.classList.add('dragging', 'swiping');
+          try {
+            active.row.setPointerCapture(e.pointerId);
+          } catch (_) {}
+        } else {
+          return;
+        }
+      }
+
+      const minOffset = -active.width * 0.72;
+      let next = active.baseOffset + dx;
+      if (next > 12) next = 12;
+      if (next < minOffset) next = minOffset;
+      active.offset = next;
+      active.content.style.transform = `translate3d(${next.toFixed(1)}px, 0, 0)`;
+    });
+
+    function finishSwipe(e) {
+      if (!active || e.pointerId !== active.pointerId) return;
+      const cur = active;
+      active = null;
+      cur.row.classList.remove('dragging');
+      if (cur.cancelled || !cur.locked) return;
+
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 160);
+
+      const fullThreshold = -Math.max(150, cur.width * 0.46);
+      if (cur.offset <= fullThreshold) {
+        cur.content.style.transform = 'translate3d(-100%, 0, 0)';
+        cur.row.classList.add('removing');
+        const kind = cur.row.dataset.swipeKind;
+        const id = cur.row.dataset.swipeId;
+        setTimeout(() => {
+          if (kind === 'meal') removeMeal(id);
+          else if (kind === 'weight') removeWeight(id);
+        }, 180);
+      } else if (cur.offset <= -44) {
+        cur.row.classList.add('open', 'swiping');
+        cur.content.style.transform = 'translate3d(-88px, 0, 0)';
+      } else {
+        cur.row.classList.remove('open', 'swiping');
+        cur.content.style.transform = 'translate3d(0, 0, 0)';
+      }
+    }
+
+    main.addEventListener('pointerup', finishSwipe);
+    main.addEventListener('pointercancel', finishSwipe);
+    main.addEventListener('click', (e) => {
+      if (suppressClick && e.target.closest('.swipe-content')) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+  }
+
   function wireStaticListeners() {
     // Bottom nav
     document.querySelectorAll('.nav-btn').forEach(btn => {
@@ -1590,6 +1720,7 @@
 
     // Delegated main view clicks & submits
     const main = document.getElementById('main-view');
+    wireSwipeToDelete(main);
 
     main.addEventListener('click', (e) => {
       const snapBtn = e.target.closest('[data-snap-slot]');
