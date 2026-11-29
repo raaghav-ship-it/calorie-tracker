@@ -1,0 +1,1865 @@
+(() => {
+  'use strict';
+
+  const DEFAULT_SHEET_URL = '';
+  const CFG_KEY = 'snapcal_cfg_v1';
+  const DEMO_KEY = 'snapcal_demo_v1';
+  const THUMB_KEY = 'snapcal_thumbs_v1';
+  const SLOTS = ['Breakfast', 'Lunch', 'Snacks', 'Dinner'];
+
+  // --------------------------------------------------------------------------
+  // DATE & MATH HELPERS
+  // --------------------------------------------------------------------------
+  function pad2(n) {
+    return String(n).padStart(2, '0');
+  }
+
+  function localTodayIso() {
+    const d = new Date();
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+
+  function shiftDateIso(iso, deltaDays) {
+    const [y, m, day] = iso.split('-').map(Number);
+    const d = new Date(y, m - 1, day + deltaDays);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+
+  function formatDisplayDate(iso) {
+    const today = localTodayIso();
+    if (iso === today) return 'Today';
+    if (iso === shiftDateIso(today, -1)) return 'Yesterday';
+    const [y, m, day] = iso.split('-').map(Number);
+    const d = new Date(y, m - 1, day);
+    return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+  }
+
+  function formatShortDate(iso) {
+    const [, m, day] = iso.split('-');
+    return `${day}/${m}`;
+  }
+
+  function defaultSlotByHour() {
+    const h = new Date().getHours();
+    if (h < 11) return 'Breakfast';
+    if (h < 15) return 'Lunch';
+    if (h < 19) return 'Snacks';
+    return 'Dinner';
+  }
+
+  function currentHm() {
+    const d = new Date();
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  function round1(n) {
+    return Math.round((Number(n) || 0) * 10) / 10;
+  }
+
+  function pct(val, target) {
+    if (!target) return 0;
+    return Math.min(100, Math.round((val / target) * 100));
+  }
+
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  // --------------------------------------------------------------------------
+  // SVG PLATE ART (Fallback when meal has no local photo thumbnail)
+  // --------------------------------------------------------------------------
+  function mealSvgDataUri(slot) {
+    const map = {
+      Breakfast: ['#fbbf24', '#10b981'],
+      Lunch: ['#38bdf8', '#10b981'],
+      Snacks: ['#a78bfa', '#f472b6'],
+      Dinner: ['#10b981', '#38bdf8']
+    };
+    const [c1, c2] = map[slot] || map.Dinner;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1e293b"/><circle cx="32" cy="32" r="21" fill="none" stroke="${c1}" stroke-width="3" stroke-opacity="0.7"/><circle cx="25" cy="27" r="7" fill="${c1}"/><circle cx="39" cy="27" r="6" fill="${c2}"/><circle cx="32" cy="40" r="7.5" fill="${c1}" fill-opacity="0.75"/></svg>`;
+    return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+  }
+
+  // --------------------------------------------------------------------------
+  // CONFIG, DEMO SEED & THUMBNAIL CACHE
+  // --------------------------------------------------------------------------
+  function loadConfig() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(CFG_KEY) || '{}');
+      return {
+        appsScriptUrl: saved.appsScriptUrl || '',
+        pin: saved.pin || '',
+        sheetUrl: saved.sheetUrl || DEFAULT_SHEET_URL,
+        theme: saved.theme || 'auto',
+        demoMode: saved.demoMode !== undefined ? Boolean(saved.demoMode) : !saved.appsScriptUrl
+      };
+    } catch (_) {
+      return { appsScriptUrl: '', pin: '', sheetUrl: DEFAULT_SHEET_URL, theme: 'auto', demoMode: true };
+    }
+  }
+
+  function saveConfig(cfg) {
+    localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
+  }
+
+  function buildDemoSeed() {
+    const today = localTodayIso();
+    const mealsByDate = {};
+
+    const pastDays = [
+      { d: -9, cal: 1920, p: 118, c: 205, f: 62, fib: 26 },
+      { d: -8, cal: 2080, p: 126, c: 228, f: 67, fib: 28 },
+      { d: -7, cal: 1850, p: 132, c: 190, f: 58, fib: 29 },
+      { d: -6, cal: 1960, p: 129, c: 210, f: 61, fib: 27 },
+      { d: -5, cal: 2150, p: 122, c: 242, f: 71, fib: 24 },
+      { d: -4, cal: 1890, p: 135, c: 194, f: 56, fib: 31 },
+      { d: -3, cal: 1940, p: 128, c: 206, f: 60, fib: 28 },
+      { d: -2, cal: 1790, p: 134, c: 182, f: 52, fib: 30 },
+      { d: -1, cal: 1980, p: 124, c: 215, f: 63, fib: 27 }
+    ];
+
+    pastDays.forEach((entry, idx) => {
+      const iso = shiftDateIso(today, entry.d);
+      mealsByDate[iso] = [
+        {
+          id: `demo_past_${idx}`,
+          date: iso,
+          time: '13:30',
+          mealType: 'Lunch',
+          title: 'Daily Logged Meals (Sample)',
+          foodItems: 'Home meals aggregate',
+          calories: entry.cal,
+          protein: entry.p,
+          carbs: entry.c,
+          fat: entry.f,
+          fiber: entry.fib,
+          notes: 'Sample history'
+        }
+      ];
+    });
+
+    mealsByDate[today] = [
+      {
+        id: 'demo_today_1',
+        date: today,
+        time: '08:35',
+        mealType: 'Breakfast',
+        title: 'Masala Dosa, Sambar & 2 Boiled Eggs',
+        foodItems: 'Masala Dosa (1), Sambar (1 katori), Boiled Eggs (2)',
+        calories: 520,
+        protein: 24,
+        carbs: 62,
+        fat: 18,
+        fiber: 6,
+        notes: 'Light oil dosa, 1 katori sambar, 2 whole eggs'
+      },
+      {
+        id: 'demo_today_2',
+        date: today,
+        time: '13:15',
+        mealType: 'Lunch',
+        title: 'Paneer Bhurji, 2 Phulkas & Dal Tadka',
+        foodItems: 'Paneer Bhurji (120g), Phulkas (2), Dal Tadka (1 katori)',
+        calories: 680,
+        protein: 38,
+        carbs: 74,
+        fat: 23,
+        fiber: 10,
+        notes: 'Home-cooked, 120g paneer, 1 tsp ghee'
+      },
+      {
+        id: 'demo_today_3',
+        date: today,
+        time: '16:40',
+        mealType: 'Snacks',
+        title: 'Whey Coffee Shake & 10 Almonds',
+        foodItems: 'Whey Isolate (1 scoop), Milk (150ml), Almonds (10)',
+        calories: 220,
+        protein: 22,
+        carbs: 19,
+        fat: 5,
+        fiber: 3,
+        notes: '1 scoop whey + 150ml toned milk + 10 almonds'
+      }
+    ];
+
+    const weights = [
+      { date: shiftDateIso(today, -20), weightKg: 76.2, note: 'Starting baseline' },
+      { date: shiftDateIso(today, -16), weightKg: 75.8, note: 'Morning fasted' },
+      { date: shiftDateIso(today, -12), weightKg: 75.5, note: 'Morning fasted' },
+      { date: shiftDateIso(today, -8), weightKg: 75.3, note: 'Post weekend' },
+      { date: shiftDateIso(today, -5), weightKg: 74.9, note: 'Morning fasted' },
+      { date: shiftDateIso(today, -2), weightKg: 74.6, note: 'Morning fasted' }
+    ];
+
+    return {
+      targets: { calories: 2000, protein: 130, carbs: 220, fat: 65, goalWeight: 72, fiber: 30 },
+      mealsByDate,
+      weights
+    };
+  }
+
+  function loadDemoStore() {
+    try {
+      const raw = localStorage.getItem(DEMO_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch (_) {}
+    const seed = buildDemoSeed();
+    localStorage.setItem(DEMO_KEY, JSON.stringify(seed));
+    return seed;
+  }
+
+  function saveDemoStore(store) {
+    localStorage.setItem(DEMO_KEY, JSON.stringify(store));
+  }
+
+  function getThumbMap() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(THUMB_KEY) || '[]');
+      return new Map(arr);
+    } catch (_) {
+      return new Map();
+    }
+  }
+
+  function saveThumb(mealId, dataUrl) {
+    if (!mealId || !dataUrl) return;
+    try {
+      const map = getThumbMap();
+      map.delete(mealId);
+      map.set(mealId, dataUrl);
+      const entries = Array.from(map.entries());
+      while (entries.length > 12) entries.shift();
+      localStorage.setItem(THUMB_KEY, JSON.stringify(entries));
+    } catch (_) {}
+  }
+
+  // --------------------------------------------------------------------------
+  // IMAGE COMPRESSION (Client-side resize & JPEG compression)
+  // --------------------------------------------------------------------------
+  function compressImageFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read selected image.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Invalid image format.'));
+        img.onload = () => {
+          const maxEdge = 1024;
+          let { width, height } = img;
+          if (width > maxEdge || height > maxEdge) {
+            if (width >= height) {
+              height = Math.round((height * maxEdge) / width);
+              width = maxEdge;
+            } else {
+              width = Math.round((width * maxEdge) / height);
+              height = maxEdge;
+            }
+          }
+
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, width, height);
+
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+          const base64 = dataUrl.split(',')[1];
+          const kb = Math.round((base64.length * 3) / 4 / 1024);
+
+          // Tiny square thumbnail for local meal cards
+          const tCanvas = document.createElement('canvas');
+          tCanvas.width = 112;
+          tCanvas.height = 112;
+          const tCtx = tCanvas.getContext('2d');
+          const minSide = Math.min(img.width, img.height);
+          const sx = (img.width - minSide) / 2;
+          const sy = (img.height - minSide) / 2;
+          tCtx.drawImage(img, sx, sy, minSide, minSide, 0, 0, 112, 112);
+          const thumbUrl = tCanvas.toDataURL('image/jpeg', 0.7);
+
+          resolve({ base64, dataUrl, thumbUrl, mimeType: 'image/jpeg', kb });
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // DEMO ANALYZER (Intelligent local fallback before user connects Gemini)
+  // --------------------------------------------------------------------------
+  function runDemoAnalyze(note, mealType, hasPhoto) {
+    const q = String(note || '').toLowerCase();
+    const items = [];
+
+    const rules = [
+      { re: /dosa/, item: { name: 'Masala Dosa (1 pc)', calories: 340, protein_g: 7, carbs_g: 48, fat_g: 13, fiber_g: 4, confidence: 'High' } },
+      { re: /idli/, item: { name: 'Steamed Idli (3 pcs)', calories: 225, protein_g: 7, carbs_g: 46, fat_g: 1.5, fiber_g: 3, confidence: 'High' } },
+      { re: /sambar|chutney/, item: { name: 'Sambar & Chutney', calories: 130, protein_g: 4, carbs_g: 15, fat_g: 6, fiber_g: 3, confidence: 'Med' } },
+      { re: /coffee|chai|tea/, item: { name: 'Filter Coffee / Chai (150ml)', calories: 90, protein_g: 3, carbs_g: 11, fat_g: 3.5, fiber_g: 0, confidence: 'High' } },
+      { re: /paneer/, item: { name: 'Paneer Curry / Bhurji (120g)', calories: 270, protein_g: 16, carbs_g: 10, fat_g: 18, fiber_g: 2.5, confidence: 'High' } },
+      { re: /phulka|roti|chapati/, item: { name: 'Whole Wheat Phulka (2 pcs)', calories: 190, protein_g: 6, carbs_g: 36, fat_g: 2, fiber_g: 5, confidence: 'High' } },
+      { re: /dal/, item: { name: 'Dal Tadka (1 katori)', calories: 155, protein_g: 8, carbs_g: 20, fat_g: 4.5, fiber_g: 4, confidence: 'Med' } },
+      { re: /rice|pulao|biryani/, item: { name: 'Steamed Rice / Pulao (1 cup)', calories: 220, protein_g: 4.5, carbs_g: 45, fat_g: 2, fiber_g: 1.5, confidence: 'Med' } },
+      { re: /chicken/, item: { name: 'Grilled Chicken Breast (150g)', calories: 248, protein_g: 46, carbs_g: 0, fat_g: 5.5, fiber_g: 0, confidence: 'High' } },
+      { re: /egg|omelette/, item: { name: 'Boiled Eggs / Omelette (2 pcs)', calories: 155, protein_g: 13, carbs_g: 1.5, fat_g: 11, fiber_g: 0, confidence: 'High' } },
+      { re: /whey|protein/, item: { name: 'Whey Protein Scoop (30g)', calories: 120, protein_g: 24, carbs_g: 3, fat_g: 1.5, fiber_g: 0, confidence: 'High' } },
+      { re: /poha/, item: { name: 'Vegetable Poha (1 bowl)', calories: 260, protein_g: 5, carbs_g: 44, fat_g: 7, fiber_g: 3.5, confidence: 'High' } },
+      { re: /oats|oatmeal/, item: { name: 'Masala / Milk Oats Bowl', calories: 280, protein_g: 10, carbs_g: 44, fat_g: 6.5, fiber_g: 6, confidence: 'High' } },
+      { re: /salad/, item: { name: 'Fresh Kachumber / Greens Salad', calories: 65, protein_g: 2, carbs_g: 11, fat_g: 1.5, fiber_g: 4, confidence: 'High' } },
+      { re: /ghee|butter/, item: { name: 'Added Ghee / Butter (1 tsp)', calories: 45, protein_g: 0, carbs_g: 0, fat_g: 5, fiber_g: 0, confidence: 'Med' } }
+    ];
+
+    rules.forEach(r => {
+      if (r.re.test(q)) items.push({ ...r.item, mult: 1 });
+    });
+
+    if (items.length === 0) {
+      if (hasPhoto) {
+        items.push(
+          { name: 'Paneer Matar Curry (1 katori)', calories: 265, protein_g: 14, carbs_g: 12, fat_g: 18, fiber_g: 3, confidence: 'High', mult: 1 },
+          { name: 'Whole Wheat Phulka (2 pcs)', calories: 190, protein_g: 6, carbs_g: 36, fat_g: 2, fiber_g: 5, confidence: 'High', mult: 1 },
+          { name: 'Yellow Dal Tadka (1 katori)', calories: 155, protein_g: 8, carbs_g: 20, fat_g: 4.5, fiber_g: 4, confidence: 'Med', mult: 1 }
+        );
+      } else {
+        items.push({
+          name: note ? note.slice(0, 40) : 'Custom Meal Item',
+          calories: 250,
+          protein_g: 10,
+          carbs_g: 30,
+          fat_g: 9,
+          fiber_g: 3,
+          confidence: 'Med',
+          mult: 1
+        });
+      }
+    }
+
+    const title = note
+      ? note.slice(0, 44)
+      : (hasPhoto ? 'Home Paneer Thali (Demo Scan)' : 'Quick Meal');
+
+    return {
+      modelUsed: 'demo-local',
+      analysis: {
+        title,
+        suggestedMealType: mealType || defaultSlotByHour(),
+        assumptions: 'Demo mode estimate — connect your Apps Script + free Gemini API key in Settings for real photo recognition.',
+        items
+      }
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // APPLICATION STATE
+  // --------------------------------------------------------------------------
+  const state = {
+    cfg: loadConfig(),
+    activeTab: 'today',
+    selectedDate: localTodayIso(),
+    targets: { calories: 2000, protein: 130, carbs: 220, fat: 65, goalWeight: 72, fiber: 30 },
+    meals: [],
+    dailySeries: [],
+    weights: [],
+    weightRangeDays: 30,
+    calRangeDays: 14,
+    selectedWeightIdx: null,
+    selectedCalIdx: null,
+    isSyncing: false,
+    modal: null,
+    pendingSlot: defaultSlotByHour()
+  };
+
+  // --------------------------------------------------------------------------
+  // THEME & TOAST
+  // --------------------------------------------------------------------------
+  function applyTheme(theme) {
+    const root = document.documentElement;
+    if (theme === 'dark' || theme === 'light') {
+      root.setAttribute('data-theme', theme);
+    } else {
+      root.removeAttribute('data-theme');
+    }
+  }
+
+  function showToast(msg, isError = false) {
+    const container = document.getElementById('toast-container');
+    const el = document.createElement('div');
+    el.className = 'toast' + (isError ? ' error' : '');
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 3200);
+  }
+
+  // --------------------------------------------------------------------------
+  // DATA ACCESS LAYER (Demo vs Live Google Apps Script)
+  // --------------------------------------------------------------------------
+  async function apiGet(action, params = {}) {
+    const url = new URL(state.cfg.appsScriptUrl);
+    url.searchParams.set('action', action);
+    url.searchParams.set('pin', state.cfg.pin);
+    Object.keys(params).forEach(k => url.searchParams.set(k, params[k]));
+
+    const res = await fetch(url.toString(), { method: 'GET' });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || 'Apps Script GET failed.');
+    return data;
+  }
+
+  async function apiPost(action, payload = {}) {
+    const res = await fetch(state.cfg.appsScriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action, pin: state.cfg.pin, ...payload })
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || 'Apps Script POST failed.');
+    return data;
+  }
+
+  function computeDemoDailySeries(store) {
+    const keys = Object.keys(store.mealsByDate || {}).sort().slice(-14);
+    return keys.map(date => {
+      const list = store.mealsByDate[date] || [];
+      return list.reduce((acc, m) => {
+        acc.calories += Math.round(Number(m.calories) || 0);
+        acc.protein = round1(acc.protein + (Number(m.protein) || 0));
+        acc.carbs = round1(acc.carbs + (Number(m.carbs) || 0));
+        acc.fat = round1(acc.fat + (Number(m.fat) || 0));
+        acc.fiber = round1(acc.fiber + (Number(m.fiber) || 0));
+        acc.count += 1;
+        return acc;
+      }, { date, calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0, count: 0 });
+    });
+  }
+
+  async function loadBootstrap(dateIso) {
+    state.selectedDate = dateIso || state.selectedDate;
+
+    if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
+      const store = loadDemoStore();
+      state.targets = { ...store.targets };
+      state.meals = (store.mealsByDate[state.selectedDate] || []).slice();
+      state.dailySeries = computeDemoDailySeries(store);
+      state.weights = (store.weights || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+      render();
+      return;
+    }
+
+    state.isSyncing = true;
+    renderHeaderStatus();
+    try {
+      const data = await apiGet('bootstrap', { date: state.selectedDate });
+      if (data.sheetUrl) {
+        state.cfg.sheetUrl = data.sheetUrl;
+        saveConfig(state.cfg);
+      }
+      state.targets = data.targets || state.targets;
+      state.meals = data.meals || [];
+      state.dailySeries = data.dailySeries || [];
+      state.weights = (data.weights || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+    } catch (err) {
+      showToast(err.message || 'Failed to sync with Google Sheet.', true);
+    } finally {
+      state.isSyncing = false;
+      render();
+    }
+  }
+
+  async function persistMeal(mealPayload, optionalWeightKg, weightNote) {
+    if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
+      const store = loadDemoStore();
+      const id = 'demo_' + Date.now();
+      const saved = { id, ...mealPayload };
+      if (!store.mealsByDate[saved.date]) store.mealsByDate[saved.date] = [];
+      store.mealsByDate[saved.date].push(saved);
+
+      if (optionalWeightKg !== null && optionalWeightKg !== '') {
+        const w = round1(optionalWeightKg);
+        const existing = store.weights.find(x => x.date === saved.date);
+        if (existing) {
+          existing.weightKg = w;
+          existing.note = weightNote || 'Logged with meal';
+        } else {
+          store.weights.push({ date: saved.date, weightKg: w, note: weightNote || 'Logged with meal' });
+        }
+        store.weights.sort((a, b) => a.date.localeCompare(b.date));
+      }
+
+      saveDemoStore(store);
+      if (mealPayload._thumbUrl) saveThumb(id, mealPayload._thumbUrl);
+      await loadBootstrap(state.selectedDate);
+      return saved;
+    }
+
+    const res = await apiPost('saveMeal', {
+      ...mealPayload,
+      optionalWeightKg: optionalWeightKg !== null && optionalWeightKg !== '' ? Number(optionalWeightKg) : undefined,
+      weightNote: weightNote || ''
+    });
+    if (mealPayload._thumbUrl && res.id) saveThumb(res.id, mealPayload._thumbUrl);
+    await loadBootstrap(state.selectedDate);
+    return res.meal;
+  }
+
+  async function removeMeal(mealId) {
+    if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
+      const store = loadDemoStore();
+      const list = store.mealsByDate[state.selectedDate] || [];
+      store.mealsByDate[state.selectedDate] = list.filter(m => m.id !== mealId);
+      saveDemoStore(store);
+      await loadBootstrap(state.selectedDate);
+      showToast('Meal removed.');
+      return;
+    }
+
+    try {
+      await apiPost('deleteMeal', { id: mealId });
+      await loadBootstrap(state.selectedDate);
+      showToast('Deleted meal from Google Sheet.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function persistWeight(dateStr, weightKg, note) {
+    const w = round1(weightKg);
+    if (!isFinite(w) || w < 20 || w > 350) {
+      showToast('Enter a valid weight between 20 and 350 kg.', true);
+      return false;
+    }
+
+    if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
+      const store = loadDemoStore();
+      const existing = store.weights.find(x => x.date === dateStr);
+      if (existing) {
+        existing.weightKg = w;
+        existing.note = note || '';
+      } else {
+        store.weights.push({ date: dateStr, weightKg: w, note: note || '' });
+      }
+      store.weights.sort((a, b) => a.date.localeCompare(b.date));
+      saveDemoStore(store);
+      await loadBootstrap(state.selectedDate);
+      showToast(`Saved ${w} kg for ${formatDisplayDate(dateStr)}.`);
+      return true;
+    }
+
+    try {
+      const res = await apiPost('logWeight', { date: dateStr, weightKg: w, note: note || '' });
+      state.weights = (res.weights || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+      render();
+      showToast(`Saved ${w} kg to Weight_Log tab.`);
+      return true;
+    } catch (err) {
+      showToast(err.message, true);
+      return false;
+    }
+  }
+
+  async function removeWeight(dateStr) {
+    if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
+      const store = loadDemoStore();
+      store.weights = store.weights.filter(x => x.date !== dateStr);
+      saveDemoStore(store);
+      await loadBootstrap(state.selectedDate);
+      showToast('Weight entry deleted.');
+      return;
+    }
+
+    try {
+      const res = await apiPost('deleteWeight', { date: dateStr });
+      state.weights = (res.weights || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+      render();
+      showToast('Removed weight row from Sheet.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function persistTargets(nextTargets) {
+    if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
+      const store = loadDemoStore();
+      store.targets = { ...nextTargets };
+      saveDemoStore(store);
+      state.targets = { ...nextTargets };
+      render();
+      showToast('Updated daily targets (Demo Mode).');
+      return;
+    }
+
+    try {
+      const res = await apiPost('updateTargets', { targets: nextTargets });
+      state.targets = res.targets || nextTargets;
+      render();
+      showToast('Saved targets to Google Sheet.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // RENDER HEADER & SHELL
+  // --------------------------------------------------------------------------
+  function renderHeaderStatus() {
+    const pill = document.getElementById('status-pill');
+    const pillText = document.getElementById('status-pill-text');
+    const refreshBtn = document.getElementById('btn-refresh');
+
+    const isLive = !state.cfg.demoMode && Boolean(state.cfg.appsScriptUrl);
+    pill.classList.toggle('live', isLive);
+    pillText.textContent = isLive ? 'Sheet ✓' : 'Demo Mode';
+    refreshBtn.classList.toggle('spinning', state.isSyncing);
+
+    const composer = document.getElementById('quick-composer');
+    const mainView = document.getElementById('main-view');
+    const showComposer = state.activeTab === 'today';
+    composer.classList.toggle('hidden', !showComposer);
+    mainView.classList.toggle('no-composer', !showComposer);
+
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.tab === state.activeTab);
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // TAB 1: TODAY VIEW (Hybrid B + C)
+  // --------------------------------------------------------------------------
+  function getTodayTotals() {
+    return state.meals.reduce((acc, m) => {
+      acc.calories += Math.round(Number(m.calories) || 0);
+      acc.protein = round1(acc.protein + (Number(m.protein) || 0));
+      acc.carbs = round1(acc.carbs + (Number(m.carbs) || 0));
+      acc.fat = round1(acc.fat + (Number(m.fat) || 0));
+      acc.fiber = round1(acc.fiber + (Number(m.fiber) || 0));
+      return acc;
+    }, { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 });
+  }
+
+  function renderTodayTab() {
+    const totals = getTodayTotals();
+    const t = state.targets;
+    const ratio = Math.min(1, totals.calories / (t.calories || 2000));
+    const r = 44;
+    const circ = 2 * Math.PI * r;
+    const offset = circ * (1 - ratio);
+    const diff = (t.calories || 2000) - totals.calories;
+    const isOver = diff < 0;
+
+    const todayWeight = state.weights.find(w => w.date === state.selectedDate);
+    const thumbs = getThumbMap();
+
+    const slotsHtml = SLOTS.map(slot => {
+      const slotMeals = state.meals.filter(m => m.mealType === slot);
+      const slotKcal = slotMeals.reduce((s, m) => s + (Number(m.calories) || 0), 0);
+
+      const itemsHtml = slotMeals.length === 0
+        ? `<div class="slot-empty">No ${slot.toLowerCase()} logged yet — tap + Snap to scan a photo.</div>`
+        : slotMeals.map(m => {
+            const imgSrc = thumbs.get(m.id) || mealSvgDataUri(m.mealType);
+            return `
+              <div class="meal-item-card">
+                <div class="meal-top">
+                  <img class="meal-thumb" src="${imgSrc}" alt="${esc(m.title)}" />
+                  <div class="meal-info">
+                    <div class="meal-title-row">
+                      <h4 class="meal-title">${esc(m.title)}</h4>
+                      <span class="meal-kcal tabular">${Math.round(m.calories)} kcal</span>
+                    </div>
+                    <p class="meal-foods">${esc(m.foodItems)}</p>
+                    ${m.notes ? `<span class="meal-note-tag">“${esc(m.notes)}”</span>` : ''}
+                  </div>
+                </div>
+                <div class="meal-footer">
+                  <span class="meal-macros tabular">
+                    ${esc(m.time)} · P ${round1(m.protein)}g · C ${round1(m.carbs)}g · F ${round1(m.fat)}g · Fib ${round1(m.fiber)}g
+                  </span>
+                  <button class="meal-del-btn" data-delete-meal="${esc(m.id)}" type="button">Delete</button>
+                </div>
+              </div>
+            `;
+          }).join('');
+
+      return `
+        <section class="card slot-card">
+          <div class="slot-head">
+            <div class="slot-title-wrap">
+              <h3 class="slot-name">${slot}</h3>
+              <span class="slot-kcal tabular">${slotKcal} kcal</span>
+            </div>
+            <button class="btn btn-secondary btn-sm" data-snap-slot="${slot}" type="button">
+              + Snap
+            </button>
+          </div>
+          ${itemsHtml}
+        </section>
+      `;
+    }).join('');
+
+    return `
+      <!-- Date & Optional Weight Bar -->
+      <div class="date-bar">
+        <div class="date-nav">
+          <button class="date-arrow" id="btn-prev-day" type="button" aria-label="Previous day">‹</button>
+          <span class="date-label">${esc(formatDisplayDate(state.selectedDate))}</span>
+          <button class="date-arrow" id="btn-next-day" type="button" aria-label="Next day">›</button>
+          ${state.selectedDate !== localTodayIso()
+            ? `<button class="btn btn-secondary btn-sm" id="btn-jump-today" type="button">Today</button>`
+            : ''}
+        </div>
+        <button class="weight-quick-pill ${todayWeight ? 'logged' : ''}" id="btn-quick-weight" type="button">
+          ${todayWeight ? `⚖️ ${todayWeight.weightKg} kg` : '+ Weight (optional)'}
+        </button>
+      </div>
+
+      <!-- Macro Ring Dashboard Card -->
+      <section class="card macro-dashboard">
+        <div class="ring-wrap">
+          <svg class="ring-svg" viewBox="0 0 110 110">
+            <circle class="ring-track" cx="55" cy="55" r="${r}" />
+            <circle class="ring-progress ${isOver ? 'over' : ''}" cx="55" cy="55" r="${r}"
+              stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" />
+          </svg>
+          <div class="ring-center">
+            <span class="ring-kcal tabular">${totals.calories}</span>
+            <span class="ring-sub tabular">/ ${t.calories} kcal</span>
+          </div>
+        </div>
+
+        <div class="macro-bars">
+          <div class="macro-top-row">
+            <span class="remaining-badge ${isOver ? 'over' : ''} tabular">
+              ${isOver ? `${Math.abs(diff)} kcal over` : `${diff} kcal left`}
+            </span>
+            <span class="fiber-pill tabular">Fiber ${round1(totals.fiber)}/${t.fiber}g</span>
+          </div>
+
+          <div class="bar-item">
+            <div class="bar-labels"><span>Protein</span><span class="tabular">${round1(totals.protein)}/${t.protein}g</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct(totals.protein, t.protein)}%; background: var(--accent-p);"></div></div>
+          </div>
+
+          <div class="bar-item">
+            <div class="bar-labels"><span>Carbs</span><span class="tabular">${round1(totals.carbs)}/${t.carbs}g</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct(totals.carbs, t.carbs)}%; background: var(--accent-c);"></div></div>
+          </div>
+
+          <div class="bar-item">
+            <div class="bar-labels"><span>Fat</span><span class="tabular">${round1(totals.fat)}/${t.fat}g</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct(totals.fat, t.fat)}%; background: var(--accent-f);"></div></div>
+          </div>
+        </div>
+      </section>
+
+      ${slotsHtml}
+    `;
+  }
+
+  // --------------------------------------------------------------------------
+  // TAB 2: TRENDS & WEIGHT (Separate Tab)
+  // --------------------------------------------------------------------------
+  function renderWeightSvgChart(points, goalWeight) {
+    if (!points.length) {
+      return `<div class="slot-empty">No weights logged yet. Add your first optional entry above to start the chart.</div>`;
+    }
+
+    const W = 360;
+    const H = 185;
+    const padL = 38;
+    const padR = 14;
+    const padT = 16;
+    const padB = 28;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const vals = points.map(p => p.weightKg);
+    if (goalWeight) vals.push(goalWeight);
+    let minVal = Math.floor((Math.min(...vals) - 1.2) * 2) / 2;
+    let maxVal = Math.ceil((Math.max(...vals) + 1.2) * 2) / 2;
+    if (maxVal - minVal < 2) {
+      minVal -= 1;
+      maxVal += 1;
+    }
+
+    const xAt = (idx) => points.length === 1 ? padL + plotW / 2 : padL + (idx / (points.length - 1)) * plotW;
+    const yAt = (v) => padT + ((maxVal - v) / (maxVal - minVal)) * plotH;
+
+    const coords = points.map((p, i) => ({ x: xAt(i), y: yAt(p.weightKg), p, i }));
+    const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+    const areaPath = coords.length > 1
+      ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+      : '';
+
+    const gridTicks = [minVal, round1((minVal + maxVal) / 2), maxVal];
+    const gridHtml = gridTicks.map(v => {
+      const y = yAt(v).toFixed(1);
+      return `
+        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"/>
+        <text x="${padL - 6}" y="${Number(y) + 4}" text-anchor="end" fill="var(--muted)" font-size="11">${v}</text>
+      `;
+    }).join('');
+
+    const goalY = goalWeight ? yAt(goalWeight).toFixed(1) : null;
+    const goalLine = goalY !== null ? `
+      <line x1="${padL}" y1="${goalY}" x2="${W - padR}" y2="${goalY}" stroke="var(--warning)" stroke-dasharray="5 4" stroke-width="1.5"/>
+      <text x="${W - padR}" y="${Number(goalY) - 5}" text-anchor="end" fill="var(--warning)" font-size="11" font-weight="600">Goal ${goalWeight} kg</text>
+    ` : '';
+
+    const activeIdx = state.selectedWeightIdx !== null && state.selectedWeightIdx < points.length
+      ? state.selectedWeightIdx
+      : points.length - 1;
+
+    const dotsHtml = coords.map((c, i) => {
+      const active = i === activeIdx;
+      return `
+        <g class="weight-dot" data-w-idx="${i}" style="cursor:pointer;">
+          <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="12" fill="transparent"/>
+          <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${active ? 5.5 : 3.8}"
+            fill="${active ? 'var(--text)' : 'var(--primary)'}" stroke="var(--primary)" stroke-width="2"/>
+        </g>
+      `;
+    }).join('');
+
+    const xLabels = coords.length === 1
+      ? `<text x="${coords[0].x.toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--muted)" font-size="11">${formatShortDate(coords[0].p.date)}</text>`
+      : `
+        <text x="${coords[0].x.toFixed(1)}" y="${H - 6}" text-anchor="start" fill="var(--muted)" font-size="11">${formatShortDate(coords[0].p.date)}</text>
+        <text x="${coords[coords.length - 1].x.toFixed(1)}" y="${H - 6}" text-anchor="end" fill="var(--muted)" font-size="11">${formatShortDate(coords[coords.length - 1].p.date)}</text>
+      `;
+
+    const sel = points[activeIdx];
+
+    return `
+      <svg class="chart-svg" viewBox="0 0 ${W} ${H}">
+        <defs>
+          <linearGradient id="wGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#10b981" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        ${gridHtml}
+        ${goalLine}
+        ${areaPath ? `<path d="${areaPath}" fill="url(#wGrad)"/>` : ''}
+        ${coords.length > 1 ? `<path d="${linePath}" fill="none" stroke="var(--primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
+        ${dotsHtml}
+        ${xLabels}
+      </svg>
+      <div class="chart-readout">
+        <span class="tabular"><strong>${esc(sel.date)}</strong> · <strong>${sel.weightKg} kg</strong></span>
+        <span style="color: var(--muted);">${esc(sel.note || 'Tap any dot to inspect')}</span>
+      </div>
+    `;
+  }
+
+  function renderCalorieSvgChart(series, targetKcal) {
+    if (!series.length) {
+      return `<div class="slot-empty">Log meals to view your daily calorie & protein trend.</div>`;
+    }
+
+    const W = 360;
+    const H = 175;
+    const padL = 38;
+    const padR = 12;
+    const padT = 16;
+    const padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const maxCal = Math.max(targetKcal * 1.15, ...series.map(d => d.calories), 1000);
+    const barSlot = plotW / series.length;
+    const barW = Math.max(8, Math.min(26, barSlot * 0.62));
+    const yAt = (v) => padT + ((maxCal - v) / maxCal) * plotH;
+
+    const activeIdx = state.selectedCalIdx !== null && state.selectedCalIdx < series.length
+      ? state.selectedCalIdx
+      : series.length - 1;
+
+    const targetY = yAt(targetKcal).toFixed(1);
+    const barsHtml = series.map((d, i) => {
+      const x = padL + i * barSlot + (barSlot - barW) / 2;
+      const y = yAt(d.calories);
+      const h = Math.max(3, padT + plotH - y);
+      const over = d.calories > targetKcal * 1.05;
+      const active = i === activeIdx;
+      return `
+        <g class="cal-bar" data-c-idx="${i}" style="cursor:pointer;">
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4"
+            fill="${over ? 'var(--warning)' : 'var(--primary)'}"
+            opacity="${active ? '1' : '0.68'}"
+            stroke="${active ? 'var(--text)' : 'none'}" stroke-width="1.5" />
+        </g>
+      `;
+    }).join('');
+
+    const sel = series[activeIdx];
+
+    return `
+      <svg class="chart-svg" viewBox="0 0 ${W} ${H}">
+        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="var(--border)" stroke-width="1"/>
+        <line x1="${padL}" y1="${targetY}" x2="${W - padR}" y2="${targetY}" stroke="var(--accent-p)" stroke-dasharray="4 4" stroke-width="1.5"/>
+        <text x="${padL - 5}" y="${Number(targetY) + 4}" text-anchor="end" fill="var(--accent-p)" font-size="11">${targetKcal}</text>
+        ${barsHtml}
+        <text x="${padL}" y="${H - 6}" text-anchor="start" fill="var(--muted)" font-size="11">${formatShortDate(series[0].date)}</text>
+        <text x="${W - padR}" y="${H - 6}" text-anchor="end" fill="var(--muted)" font-size="11">${formatShortDate(series[series.length - 1].date)}</text>
+      </svg>
+      <div class="chart-readout">
+        <span class="tabular"><strong>${esc(sel.date)}</strong> · <strong>${sel.calories} kcal</strong></span>
+        <span class="tabular" style="color: var(--muted);">P ${round1(sel.protein)}g · ${sel.count} meals</span>
+      </div>
+    `;
+  }
+
+  function renderTrendsTab() {
+    const today = localTodayIso();
+    const sortedWeights = state.weights.slice().sort((a, b) => a.date.localeCompare(b.date));
+    const cutoff = state.weightRangeDays === 'all'
+      ? ''
+      : shiftDateIso(today, -Number(state.weightRangeDays));
+    const filteredWeights = cutoff
+      ? sortedWeights.filter(w => w.date >= cutoff)
+      : sortedWeights;
+
+    const latestW = sortedWeights.length ? sortedWeights[sortedWeights.length - 1] : null;
+    const prevW = sortedWeights.length >= 2 ? sortedWeights[sortedWeights.length - 2] : null;
+    const delta = latestW && prevW ? round1(latestW.weightKg - prevW.weightKg) : null;
+    const goalW = state.targets.goalWeight || 72;
+    const toGoal = latestW ? round1(latestW.weightKg - goalW) : null;
+
+    const filteredCal = state.dailySeries.slice(-state.calRangeDays);
+    const avgCal = filteredCal.length
+      ? Math.round(filteredCal.reduce((s, d) => s + d.calories, 0) / filteredCal.length)
+      : 0;
+    const avgProt = filteredCal.length
+      ? round1(filteredCal.reduce((s, d) => s + d.protein, 0) / filteredCal.length)
+      : 0;
+
+    const historyRows = sortedWeights.slice().reverse().slice(0, 12).map(w => `
+      <div class="weight-row">
+        <div>
+          <strong class="tabular">${w.weightKg} kg</strong>
+          <span style="color: var(--muted); font-size: 12px; margin-left: 8px;">${esc(w.date)}</span>
+          ${w.note ? `<div style="color: var(--muted); font-size: 12px;">${esc(w.note)}</div>` : ''}
+        </div>
+        <button class="meal-del-btn" data-del-weight="${esc(w.date)}" type="button">Delete</button>
+      </div>
+    `).join('');
+
+    return `
+      <!-- Optional Weight Logger Card -->
+      <section class="card" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="section-header">
+          <div>
+            <h2 style="margin:0; font-size:16px;">Weight Log <span style="color: var(--muted); font-weight:500; font-size:12px;">(Optional)</span></h2>
+          </div>
+          <span class="fiber-pill tabular">Goal ${goalW} kg</span>
+        </div>
+
+        <div class="kpi-row">
+          <div class="kpi-box">
+            <span class="kpi-label">Latest</span>
+            <span class="kpi-val tabular">${latestW ? `${latestW.weightKg} kg` : '—'}</span>
+          </div>
+          <div class="kpi-box">
+            <span class="kpi-label">vs Prev</span>
+            <span class="kpi-val tabular" style="color:${delta !== null && delta <= 0 ? 'var(--primary)' : 'var(--text)'};">
+              ${delta === null ? '—' : `${delta > 0 ? '+' : ''}${delta} kg`}
+            </span>
+          </div>
+          <div class="kpi-box">
+            <span class="kpi-label">To Goal</span>
+            <span class="kpi-val tabular">${toGoal === null ? '—' : `${toGoal > 0 ? '+' : ''}${toGoal} kg`}</span>
+          </div>
+        </div>
+
+        <form id="weight-form" class="field-grid">
+          <div class="field">
+            <label for="w-date">Date</label>
+            <input id="w-date" class="input" type="date" value="${esc(state.selectedDate)}" required />
+          </div>
+          <div class="field">
+            <label for="w-kg">Weight (kg)</label>
+            <input id="w-kg" class="input" type="number" step="0.1" min="20" max="350" placeholder="e.g. 74.4" required />
+          </div>
+          <div class="field full">
+            <label for="w-note">Optional Note</label>
+            <input id="w-note" class="input" type="text" placeholder="Morning fasted, after workout..." />
+          </div>
+          <div class="field full">
+            <button class="btn btn-primary btn-full" type="submit">Save Weight Entry</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Weight Tracking Chart Card -->
+      <section class="card">
+        <div class="section-header">
+          <h3 style="margin:0; font-size:15px;">Weight Trend Chart</h3>
+          <div class="chip-group">
+            ${[14, 30, 90, 'all'].map(r => `
+              <button class="chip-btn ${state.weightRangeDays === r ? 'active' : ''}" data-w-range="${r}" type="button">
+                ${r === 'all' ? 'All' : `${r}D`}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+        ${renderWeightSvgChart(filteredWeights, goalW)}
+      </section>
+
+      <!-- Daily Calories & Protein Trend Card -->
+      <section class="card">
+        <div class="section-header">
+          <div>
+            <h3 style="margin:0; font-size:15px;">Calorie Intake Trend</h3>
+            <span class="tabular" style="font-size:12px; color: var(--muted);">Avg ${avgCal} kcal · ${avgProt}g protein / day</span>
+          </div>
+          <div class="chip-group">
+            ${[7, 14].map(d => `
+              <button class="chip-btn ${state.calRangeDays === d ? 'active' : ''}" data-c-range="${d}" type="button">${d}D</button>
+            `).join('')}
+          </div>
+        </div>
+        ${renderCalorieSvgChart(filteredCal, state.targets.calories)}
+      </section>
+
+      <!-- Recent Weight History -->
+      ${sortedWeights.length ? `
+        <section class="card">
+          <h3 style="margin:0; font-size:15px;">Recent Weight Entries</h3>
+          <div class="weight-list">${historyRows}</div>
+        </section>
+      ` : ''}
+    `;
+  }
+
+  // --------------------------------------------------------------------------
+  // TAB 3: SETTINGS & GOOGLE SHEET CONNECTION
+  // --------------------------------------------------------------------------
+  function renderSettingsTab() {
+    const t = state.targets;
+    const isLive = !state.cfg.demoMode && Boolean(state.cfg.appsScriptUrl);
+
+    return `
+      <!-- Google Sheet & Apps Script Connection -->
+      <section class="card" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="section-header">
+          <h2 style="margin:0; font-size:16px;">Google Sheet & Gemini Sync</h2>
+          <span class="fiber-pill">${isLive ? 'Live Connected' : 'Demo Mode'}</span>
+        </div>
+
+        <div class="${isLive ? 'banner-info' : 'banner-warn'}">
+          ${isLive
+            ? 'Connected to your Google Sheet via Apps Script. Photos are analyzed by your free-tier Gemini Flash key.'
+            : 'Currently running in offline Demo Mode. Connect your Apps Script URL + PIN below to scan real food photos with Gemini and log to your Google Sheet.'}
+        </div>
+
+        ${state.cfg.sheetUrl ? `
+          <a class="btn btn-secondary btn-full" href="${esc(state.cfg.sheetUrl)}" target="_blank" rel="noopener">
+            Open My Google Sheet ↗
+          </a>
+        ` : ''}
+
+        <form id="conn-form" class="field-grid">
+          <div class="field full">
+            <label for="cfg-url">Apps Script Web App URL</label>
+            <input id="cfg-url" class="input" type="url" value="${esc(state.cfg.appsScriptUrl)}" placeholder="https://script.google.com/macros/s/.../exec" />
+          </div>
+          <div class="field full">
+            <label for="cfg-pin">Personal PIN (matches APP_PIN in Script Properties)</label>
+            <input id="cfg-pin" class="input" type="password" value="${esc(state.cfg.pin)}" placeholder="e.g. 2468" />
+          </div>
+          <div class="field full" style="display:flex; flex-direction:row; gap:8px;">
+            <button class="btn btn-primary" style="flex:1;" type="submit" id="btn-test-conn">Save & Test Connection</button>
+            ${state.cfg.appsScriptUrl ? `
+              <button class="btn btn-secondary" type="button" id="btn-toggle-demo">
+                ${state.cfg.demoMode ? 'Use Live' : 'Use Demo'}
+              </button>
+            ` : ''}
+          </div>
+        </form>
+      </section>
+
+      <!-- Daily Targets Editor -->
+      <section class="card" style="display:flex; flex-direction:column; gap:12px;">
+        <h3 style="margin:0; font-size:15px;">Daily Targets & Goal Weight</h3>
+        <form id="targets-form" class="field-grid">
+          <div class="field">
+            <label for="t-cal">Daily Calories (kcal)</label>
+            <input id="t-cal" class="input" type="number" value="${t.calories}" min="800" max="6000" required />
+          </div>
+          <div class="field">
+            <label for="t-gw">Goal Weight (kg)</label>
+            <input id="t-gw" class="input" type="number" step="0.1" value="${t.goalWeight}" min="30" max="250" required />
+          </div>
+          <div class="field">
+            <label for="t-p">Protein (g)</label>
+            <input id="t-p" class="input" type="number" value="${t.protein}" min="20" max="400" required />
+          </div>
+          <div class="field">
+            <label for="t-c">Carbs (g)</label>
+            <input id="t-c" class="input" type="number" value="${t.carbs}" min="20" max="700" required />
+          </div>
+          <div class="field">
+            <label for="t-f">Fat (g)</label>
+            <input id="t-f" class="input" type="number" value="${t.fat}" min="10" max="300" required />
+          </div>
+          <div class="field">
+            <label for="t-fib">Fiber (g)</label>
+            <input id="t-fib" class="input" type="number" value="${t.fiber}" min="5" max="100" required />
+          </div>
+          <div class="field full">
+            <button class="btn btn-primary btn-full" type="submit">Save Targets</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Appearance & Demo Controls -->
+      <section class="card" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="section-header">
+          <h3 style="margin:0; font-size:15px;">Theme</h3>
+          <div class="chip-group">
+            ${['auto', 'dark', 'light'].map(th => `
+              <button class="chip-btn ${state.cfg.theme === th ? 'active' : ''}" data-theme-choice="${th}" type="button">
+                ${th.charAt(0).toUpperCase() + th.slice(1)}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+        <button class="btn btn-secondary btn-full" id="btn-reset-demo" type="button">Reset Demo Data</button>
+
+        <details style="font-size:12px; color:var(--muted);">
+          <summary style="cursor:pointer; font-weight:600; color:var(--text);">3-Minute Live Setup Checklist</summary>
+          <ol style="padding-left:18px; margin:8px 0 0; display:flex; flex-direction:column; gap:6px;">
+            <li>Open your pre-created Google Sheet → <strong>Extensions → Apps Script</strong>.</li>
+            <li>Paste <code>apps-script/Code.gs</code>, then in <strong>Project Settings → Script properties</strong> add <code>GEMINI_API_KEY</code> (free from Google AI Studio) and <code>APP_PIN</code>.</li>
+            <li>Click <strong>Deploy → New deployment → Web app</strong> (Execute as: <em>Me</em>, Who has access: <em>Anyone</em>) and paste the <code>/exec</code> URL above.</li>
+          </ol>
+        </details>
+      </section>
+    `;
+  }
+
+  // --------------------------------------------------------------------------
+  // BOTTOM SHEET MODALS (SNAP/AI BREAKDOWN & QUICK WEIGHT)
+  // --------------------------------------------------------------------------
+  function getModalTotals() {
+    if (!state.modal || !state.modal.items) return { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 };
+    return state.modal.items.reduce((acc, it) => {
+      const m = Number(it.mult) || 1;
+      acc.calories += Math.round((Number(it.calories) || 0) * m);
+      acc.protein = round1(acc.protein + (Number(it.protein_g) || 0) * m);
+      acc.carbs = round1(acc.carbs + (Number(it.carbs_g) || 0) * m);
+      acc.fat = round1(acc.fat + (Number(it.fat_g) || 0) * m);
+      acc.fiber = round1(acc.fiber + (Number(it.fiber_g) || 0) * m);
+      return acc;
+    }, { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 });
+  }
+
+  function renderModal() {
+    const backdrop = document.getElementById('modal-backdrop');
+    const sheet = document.getElementById('modal-sheet');
+    if (!state.modal) {
+      backdrop.classList.add('hidden');
+      sheet.innerHTML = '';
+      return;
+    }
+
+    backdrop.classList.remove('hidden');
+
+    if (state.modal.kind === 'quickWeight') {
+      const existing = state.weights.find(w => w.date === state.selectedDate);
+      sheet.innerHTML = `
+        <div class="modal-handle"></div>
+        <div class="section-header">
+          <h3 style="margin:0; font-size:16px;">Log Weight <span style="color:var(--muted); font-size:12px;">(Optional)</span></h3>
+          <button class="btn btn-secondary btn-sm" id="btn-close-modal" type="button">Close</button>
+        </div>
+        <form id="modal-weight-form" class="field-grid">
+          <div class="field">
+            <label for="mw-date">Date</label>
+            <input id="mw-date" class="input" type="date" value="${esc(state.selectedDate)}" required />
+          </div>
+          <div class="field">
+            <label for="mw-kg">Weight (kg)</label>
+            <input id="mw-kg" class="input" type="number" step="0.1" min="20" max="350" value="${existing ? existing.weightKg : ''}" placeholder="e.g. 74.4" required />
+          </div>
+          <div class="field full">
+            <label for="mw-note">Optional Note</label>
+            <input id="mw-note" class="input" type="text" value="${existing ? esc(existing.note) : ''}" placeholder="Morning fasted..." />
+          </div>
+          <div class="field full" style="display:flex; flex-direction:row; gap:8px;">
+            <button class="btn btn-primary" style="flex:1;" type="submit">Save Weight</button>
+            <button class="btn btn-secondary" type="button" id="btn-goto-trends">View Chart</button>
+          </div>
+        </form>
+      `;
+      return;
+    }
+
+    // Snap & AI Breakdown modal
+    const m = state.modal;
+    const totals = getModalTotals();
+
+    const previewHtml = m.photo
+      ? `
+        <div class="preview-box">
+          <img src="${m.photo.dataUrl}" alt="Meal preview" />
+          <span class="preview-badge tabular">Compressed ${m.photo.kb} KB JPEG</span>
+        </div>
+      `
+      : `
+        <div class="banner-info">
+          <strong>Text / Quick Meal Scan</strong> — describe quantities or add a photo anytime.
+        </div>
+      `;
+
+    const slotPills = SLOTS.map(s => `
+      <button type="button" class="slot-pill-btn ${m.mealType === s ? 'active' : ''}" data-modal-slot="${s}">${s}</button>
+    `).join('');
+
+    let resultsSection = '';
+    if (m.analyzing) {
+      resultsSection = `
+        <div class="banner-info">
+          <strong>Scanning meal with ${state.cfg.demoMode || !state.cfg.appsScriptUrl ? 'Demo Analyzer' : 'Gemini 3.8 Flash'}...</strong>
+          Please wait a moment.
+        </div>
+      `;
+    } else if (m.items && m.items.length) {
+      const itemCards = m.items.map((it, idx) => {
+        const mult = Number(it.mult) || 1;
+        const cal = Math.round((Number(it.calories) || 0) * mult);
+        return `
+          <div class="breakdown-item">
+            <div class="section-header">
+              <div style="min-width:0; flex:1;">
+                <div style="font-size:13px; font-weight:700;">${esc(it.name)}</div>
+                <div class="tabular" style="font-size:12px; color:var(--muted);">
+                  P ${round1(it.protein_g * mult)}g · C ${round1(it.carbs_g * mult)}g · F ${round1(it.fat_g * mult)}g · Fib ${round1(it.fiber_g * mult)}g
+                </div>
+              </div>
+              <span class="conf-badge ${esc(it.confidence || 'Med')}">${esc(it.confidence || 'Med')}</span>
+              <button type="button" class="meal-del-btn" data-remove-item="${idx}">×</button>
+            </div>
+            <div class="mult-row">
+              <div class="mult-pills">
+                ${[0.5, 1, 1.5, 2].map(x => `
+                  <button type="button" class="mult-btn ${mult === x ? 'active' : ''}" data-item-idx="${idx}" data-mult="${x}">${x}x</button>
+                `).join('')}
+              </div>
+              <div style="display:flex; align-items:center; gap:4px;">
+                <input class="kcal-inline tabular" type="number" min="0" max="5000" value="${cal}" data-edit-kcal="${idx}" aria-label="Calories" />
+                <span style="font-size:12px; color:var(--muted);">kcal</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      resultsSection = `
+        <div class="card" style="background:var(--surface-2); display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div>
+            <div style="font-size:12px; color:var(--muted);">Total (${esc(m.mealType)})</div>
+            <div class="tabular" style="font-size:18px; font-weight:800;">${totals.calories} kcal</div>
+          </div>
+          <div class="tabular" style="text-align:right; font-size:12px; color:var(--muted);">
+            <div>P ${totals.protein}g · C ${totals.carbs}g</div>
+            <div>F ${totals.fat}g · Fib ${totals.fiber}g</div>
+          </div>
+        </div>
+
+        ${m.assumptions ? `<div style="font-size:12px; color:var(--muted);">${esc(m.assumptions)}</div>` : ''}
+
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          ${itemCards}
+        </div>
+
+        <!-- Add Item Manually -->
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-add-item">
+          ${m.showAddItem ? 'Hide Manual Item' : '+ Add Item Manually'}
+        </button>
+        ${m.showAddItem ? `
+          <div class="field-grid" style="padding:10px; border-radius:12px; background:var(--surface-2); border:1px solid var(--border);">
+            <div class="field full">
+              <label for="add-it-name">Food Name</label>
+              <input id="add-it-name" class="input" type="text" placeholder="e.g. 1 tsp ghee / Curd bowl" />
+            </div>
+            <div class="field">
+              <label for="add-it-cal">Calories</label>
+              <input id="add-it-cal" class="input" type="number" value="100" min="0" />
+            </div>
+            <div class="field">
+              <label for="add-it-p">Protein (g)</label>
+              <input id="add-it-p" class="input" type="number" step="0.5" value="2" min="0" />
+            </div>
+            <div class="field">
+              <label for="add-it-c">Carbs (g)</label>
+              <input id="add-it-c" class="input" type="number" step="0.5" value="12" min="0" />
+            </div>
+            <div class="field">
+              <label for="add-it-f">Fat (g)</label>
+              <input id="add-it-f" class="input" type="number" step="0.5" value="4" min="0" />
+            </div>
+            <div class="field full">
+              <button type="button" class="btn btn-secondary btn-sm btn-full" id="btn-confirm-add-item">Add to Meal</button>
+            </div>
+          </div>
+        ` : ''}
+
+        <!-- Collapsed Optional Weight Accordion -->
+        <button type="button" class="accordion-btn" id="btn-toggle-opt-weight">
+          <span>+ Optional: Log today's weight (kg)</span>
+          <span>${m.showWeight ? '▲' : '▼'}</span>
+        </button>
+        ${m.showWeight ? `
+          <div class="field-grid" style="padding:10px; border-radius:12px; background:var(--surface-2); border:1px solid var(--border);">
+            <div class="field">
+              <label for="opt-w-kg">Weight (kg)</label>
+              <input id="opt-w-kg" class="input" type="number" step="0.1" min="20" max="350" value="${esc(m.optionalWeight)}" placeholder="e.g. 74.4" />
+            </div>
+            <div class="field">
+              <label for="opt-w-note">Weight Note</label>
+              <input id="opt-w-note" class="input" type="text" value="${esc(m.weightNote)}" placeholder="Morning fasted" />
+            </div>
+          </div>
+        ` : ''}
+
+        <button type="button" class="btn btn-primary btn-full" id="btn-save-meal" ${m.saving ? 'disabled' : ''}>
+          ${m.saving ? 'Saving to Google Sheet...' : 'Save to Google Sheet'}
+        </button>
+      `;
+    }
+
+    sheet.innerHTML = `
+      <div class="modal-handle"></div>
+      <div class="section-header">
+        <h3 style="margin:0; font-size:16px;">Snap & AI Meal Breakdown</h3>
+        <button class="btn btn-secondary btn-sm" id="btn-close-modal" type="button">Cancel</button>
+      </div>
+
+      ${previewHtml}
+
+      <div class="field">
+        <label>Meal Slot</label>
+        <div class="slot-pills">${slotPills}</div>
+      </div>
+
+      <div class="field">
+        <label for="modal-note">Context Note (optional — improves oil/portion accuracy)</label>
+        <input id="modal-note" class="input" type="text" value="${esc(m.note)}" placeholder="e.g. home-cooked, 1 tsp ghee, 2 phulkas" />
+      </div>
+
+      <button type="button" class="btn ${m.items && m.items.length ? 'btn-secondary' : 'btn-primary'} btn-full" id="btn-run-analyze" ${m.analyzing ? 'disabled' : ''}>
+        ${m.items && m.items.length ? 'Re-Analyze with AI' : 'Analyze with Gemini Flash'}
+      </button>
+
+      ${resultsSection}
+    `;
+  }
+
+  // --------------------------------------------------------------------------
+  // MODAL ACTIONS
+  // --------------------------------------------------------------------------
+  function openSnapModal({ photo = null, note = '', mealType = null, autoAnalyze = false }) {
+    state.modal = {
+      kind: 'snap',
+      photo,
+      note,
+      mealType: mealType || defaultSlotByHour(),
+      title: '',
+      assumptions: '',
+      items: [],
+      analyzing: false,
+      saving: false,
+      showAddItem: false,
+      showWeight: false,
+      optionalWeight: '',
+      weightNote: ''
+    };
+    renderModal();
+    if (autoAnalyze) analyzeCurrentModal();
+  }
+
+  async function analyzeCurrentModal() {
+    if (!state.modal || state.modal.kind !== 'snap') return;
+    const m = state.modal;
+    if (!m.photo && !String(m.note || '').trim()) {
+      showToast('Add a photo or type a short meal note first.', true);
+      return;
+    }
+
+    m.analyzing = true;
+    renderModal();
+
+    try {
+      let res;
+      if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
+        await new Promise(r => setTimeout(r, 320));
+        res = runDemoAnalyze(m.note, m.mealType, Boolean(m.photo));
+      } else {
+        res = await apiPost('analyzeMeal', {
+          imageBase64: m.photo ? m.photo.base64 : '',
+          mimeType: m.photo ? m.photo.mimeType : '',
+          note: m.note,
+          mealType: m.mealType
+        });
+      }
+
+      const a = res.analysis || {};
+      m.title = a.title || m.note || 'Logged Meal';
+      if (a.suggestedMealType && SLOTS.includes(a.suggestedMealType) && !m.slotLocked) {
+        m.mealType = a.suggestedMealType;
+      }
+      m.assumptions = a.assumptions || '';
+      m.items = (a.items || []).map(it => ({ ...it, mult: Number(it.mult) || 1 }));
+    } catch (err) {
+      showToast(err.message || 'AI scan failed.', true);
+    } finally {
+      if (state.modal) {
+        state.modal.analyzing = false;
+        renderModal();
+      }
+    }
+  }
+
+  async function saveCurrentModalMeal() {
+    const m = state.modal;
+    if (!m || !m.items.length) return;
+
+    const totals = getModalTotals();
+    const summary = m.items
+      .map(it => (it.mult && it.mult !== 1) ? `${it.name} (${it.mult}x)` : it.name)
+      .join(', ');
+
+    m.saving = true;
+    renderModal();
+
+    try {
+      await persistMeal(
+        {
+          date: state.selectedDate,
+          time: currentHm(),
+          mealType: m.mealType,
+          title: m.title || m.items[0].name,
+          foodItems: summary,
+          calories: totals.calories,
+          protein: totals.protein,
+          carbs: totals.carbs,
+          fat: totals.fat,
+          fiber: totals.fiber,
+          notes: m.note || '',
+          _thumbUrl: m.photo ? m.photo.thumbUrl : ''
+        },
+        m.optionalWeight,
+        m.weightNote
+      );
+      state.modal = null;
+      renderModal();
+      showToast(`Logged ${totals.calories} kcal to ${m.mealType}!`);
+    } catch (err) {
+      m.saving = false;
+      renderModal();
+      showToast(err.message || 'Failed to save meal.', true);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // MAIN RENDER & EVENT DELEGATION
+  // --------------------------------------------------------------------------
+  function render() {
+    renderHeaderStatus();
+    const main = document.getElementById('main-view');
+    if (state.activeTab === 'today') {
+      main.innerHTML = renderTodayTab();
+    } else if (state.activeTab === 'trends') {
+      main.innerHTML = renderTrendsTab();
+    } else {
+      main.innerHTML = renderSettingsTab();
+    }
+  }
+
+  function wireStaticListeners() {
+    // Bottom nav
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.activeTab = btn.dataset.tab;
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+
+    // Header actions
+    document.getElementById('status-pill').addEventListener('click', () => {
+      state.activeTab = 'settings';
+      render();
+    });
+
+    document.getElementById('btn-refresh').addEventListener('click', () => {
+      loadBootstrap(state.selectedDate);
+    });
+
+    // Composer & Hidden file inputs
+    const camInput = document.getElementById('camera-input');
+    const galInput = document.getElementById('gallery-input');
+
+    document.getElementById('btn-composer-camera').addEventListener('click', () => {
+      state.pendingSlot = defaultSlotByHour();
+      camInput.click();
+    });
+
+    document.getElementById('btn-composer-gallery').addEventListener('click', () => {
+      state.pendingSlot = defaultSlotByHour();
+      galInput.click();
+    });
+
+    const handleFileSelect = async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const photo = await compressImageFile(file);
+        const composerNote = document.getElementById('composer-text').value.trim();
+        document.getElementById('composer-text').value = '';
+        openSnapModal({ photo, note: composerNote, mealType: state.pendingSlot, autoAnalyze: false });
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+
+    camInput.addEventListener('change', handleFileSelect);
+    galInput.addEventListener('change', handleFileSelect);
+
+    const triggerTextMeal = () => {
+      const input = document.getElementById('composer-text');
+      const txt = input.value.trim();
+      if (!txt) {
+        openSnapModal({ photo: null, note: '', mealType: defaultSlotByHour(), autoAnalyze: false });
+        return;
+      }
+      input.value = '';
+      openSnapModal({ photo: null, note: txt, mealType: defaultSlotByHour(), autoAnalyze: true });
+    };
+
+    document.getElementById('btn-composer-send').addEventListener('click', triggerTextMeal);
+    document.getElementById('composer-text').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        triggerTextMeal();
+      }
+    });
+
+    // Delegated main view clicks & submits
+    const main = document.getElementById('main-view');
+
+    main.addEventListener('click', (e) => {
+      const snapBtn = e.target.closest('[data-snap-slot]');
+      if (snapBtn) {
+        state.pendingSlot = snapBtn.dataset.snapSlot;
+        camInput.click();
+        return;
+      }
+
+      const delMeal = e.target.closest('[data-delete-meal]');
+      if (delMeal) {
+        removeMeal(delMeal.dataset.deleteMeal);
+        return;
+      }
+
+      if (e.target.closest('#btn-prev-day')) {
+        loadBootstrap(shiftDateIso(state.selectedDate, -1));
+        return;
+      }
+
+      if (e.target.closest('#btn-next-day')) {
+        loadBootstrap(shiftDateIso(state.selectedDate, 1));
+        return;
+      }
+
+      if (e.target.closest('#btn-jump-today')) {
+        loadBootstrap(localTodayIso());
+        return;
+      }
+
+      if (e.target.closest('#btn-quick-weight')) {
+        state.modal = { kind: 'quickWeight' };
+        renderModal();
+        return;
+      }
+
+      const wRange = e.target.closest('[data-w-range]');
+      if (wRange) {
+        const val = wRange.dataset.wRange;
+        state.weightRangeDays = val === 'all' ? 'all' : Number(val);
+        state.selectedWeightIdx = null;
+        render();
+        return;
+      }
+
+      const cRange = e.target.closest('[data-c-range]');
+      if (cRange) {
+        state.calRangeDays = Number(cRange.dataset.cRange);
+        state.selectedCalIdx = null;
+        render();
+        return;
+      }
+
+      const wDot = e.target.closest('[data-w-idx]');
+      if (wDot) {
+        state.selectedWeightIdx = Number(wDot.dataset.wIdx);
+        render();
+        return;
+      }
+
+      const cBar = e.target.closest('[data-c-idx]');
+      if (cBar) {
+        state.selectedCalIdx = Number(cBar.dataset.cIdx);
+        render();
+        return;
+      }
+
+      const delW = e.target.closest('[data-del-weight]');
+      if (delW) {
+        removeWeight(delW.dataset.delWeight);
+        return;
+      }
+
+      const themeBtn = e.target.closest('[data-theme-choice]');
+      if (themeBtn) {
+        state.cfg.theme = themeBtn.dataset.themeChoice;
+        saveConfig(state.cfg);
+        applyTheme(state.cfg.theme);
+        render();
+        return;
+      }
+
+      if (e.target.closest('#btn-toggle-demo')) {
+        state.cfg.demoMode = !state.cfg.demoMode;
+        saveConfig(state.cfg);
+        loadBootstrap(state.selectedDate);
+        return;
+      }
+
+      if (e.target.closest('#btn-reset-demo')) {
+        localStorage.removeItem(DEMO_KEY);
+        localStorage.removeItem(THUMB_KEY);
+        loadBootstrap(localTodayIso());
+        showToast('Demo data reset.');
+      }
+    });
+
+    main.addEventListener('submit', async (e) => {
+      if (e.target.id === 'weight-form') {
+        e.preventDefault();
+        const dateVal = document.getElementById('w-date').value;
+        const kgVal = document.getElementById('w-kg').value;
+        const noteVal = document.getElementById('w-note').value;
+        const ok = await persistWeight(dateVal, kgVal, noteVal);
+        if (ok) {
+          document.getElementById('w-kg').value = '';
+          document.getElementById('w-note').value = '';
+        }
+        return;
+      }
+
+      if (e.target.id === 'conn-form') {
+        e.preventDefault();
+        const url = document.getElementById('cfg-url').value.trim();
+        const pin = document.getElementById('cfg-pin').value.trim();
+        if (!url || !pin) {
+          showToast('Enter both your Apps Script Web App URL and PIN.', true);
+          return;
+        }
+        state.cfg.appsScriptUrl = url;
+        state.cfg.pin = pin;
+        saveConfig(state.cfg);
+
+        const btn = document.getElementById('btn-test-conn');
+        btn.disabled = true;
+        btn.textContent = 'Testing...';
+        try {
+          const health = await apiGet('health');
+          state.cfg.demoMode = false;
+          if (health.sheetUrl) state.cfg.sheetUrl = health.sheetUrl;
+          saveConfig(state.cfg);
+          showToast(
+            health.geminiConfigured
+              ? `Connected! Gemini (${health.primaryModel}) ready.`
+              : 'Connected to Sheet! Remember to add GEMINI_API_KEY in Apps Script Properties.'
+          );
+          await loadBootstrap(state.selectedDate);
+        } catch (err) {
+          showToast(err.message || 'Connection test failed.', true);
+        } finally {
+          render();
+        }
+        return;
+      }
+
+      if (e.target.id === 'targets-form') {
+        e.preventDefault();
+        await persistTargets({
+          calories: Number(document.getElementById('t-cal').value),
+          goalWeight: Number(document.getElementById('t-gw').value),
+          protein: Number(document.getElementById('t-p').value),
+          carbs: Number(document.getElementById('t-c').value),
+          fat: Number(document.getElementById('t-f').value),
+          fiber: Number(document.getElementById('t-fib').value)
+        });
+      }
+    });
+
+    // Modal backdrop & dynamic sheet listeners
+    const backdrop = document.getElementById('modal-backdrop');
+    const modalSheet = document.getElementById('modal-sheet');
+
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        state.modal = null;
+        renderModal();
+      }
+    });
+
+    modalSheet.addEventListener('click', (e) => {
+      if (e.target.closest('#btn-close-modal')) {
+        state.modal = null;
+        renderModal();
+        return;
+      }
+
+      if (e.target.closest('#btn-goto-trends')) {
+        state.modal = null;
+        renderModal();
+        state.activeTab = 'trends';
+        render();
+        return;
+      }
+
+      const slotBtn = e.target.closest('[data-modal-slot]');
+      if (slotBtn && state.modal) {
+        state.modal.mealType = slotBtn.dataset.modalSlot;
+        state.modal.slotLocked = true;
+        renderModal();
+        return;
+      }
+
+      if (e.target.closest('#btn-run-analyze')) {
+        analyzeCurrentModal();
+        return;
+      }
+
+      const multBtn = e.target.closest('[data-item-idx]');
+      if (multBtn && state.modal) {
+        const idx = Number(multBtn.dataset.itemIdx);
+        const mult = Number(multBtn.dataset.mult);
+        if (state.modal.items[idx]) {
+          state.modal.items[idx].mult = mult;
+          renderModal();
+        }
+        return;
+      }
+
+      const remBtn = e.target.closest('[data-remove-item]');
+      if (remBtn && state.modal) {
+        const idx = Number(remBtn.dataset.removeItem);
+        state.modal.items.splice(idx, 1);
+        renderModal();
+        return;
+      }
+
+      if (e.target.closest('#btn-toggle-add-item') && state.modal) {
+        state.modal.showAddItem = !state.modal.showAddItem;
+        renderModal();
+        return;
+      }
+
+      if (e.target.closest('#btn-confirm-add-item') && state.modal) {
+        const name = document.getElementById('add-it-name').value.trim();
+        const cal = Number(document.getElementById('add-it-cal').value) || 0;
+        const p = Number(document.getElementById('add-it-p').value) || 0;
+        const c = Number(document.getElementById('add-it-c').value) || 0;
+        const f = Number(document.getElementById('add-it-f').value) || 0;
+        if (!name) {
+          showToast('Enter a food name.', true);
+          return;
+        }
+        state.modal.items.push({ name, calories: cal, protein_g: p, carbs_g: c, fat_g: f, fiber_g: 0, confidence: 'High', mult: 1 });
+        state.modal.showAddItem = false;
+        renderModal();
+        return;
+      }
+
+      if (e.target.closest('#btn-toggle-opt-weight') && state.modal) {
+        state.modal.showWeight = !state.modal.showWeight;
+        renderModal();
+        return;
+      }
+
+      if (e.target.closest('#btn-save-meal')) {
+        saveCurrentModalMeal();
+      }
+    });
+
+    modalSheet.addEventListener('input', (e) => {
+      if (!state.modal) return;
+      if (e.target.id === 'modal-note') state.modal.note = e.target.value;
+      if (e.target.id === 'opt-w-kg') state.modal.optionalWeight = e.target.value;
+      if (e.target.id === 'opt-w-note') state.modal.weightNote = e.target.value;
+
+      if (e.target.dataset.editKcal !== undefined) {
+        const idx = Number(e.target.dataset.editKcal);
+        const item = state.modal.items[idx];
+        const nextKcal = Number(e.target.value);
+        if (item && isFinite(nextKcal) && nextKcal >= 0) {
+          const oldTotal = (Number(item.calories) || 0) * (Number(item.mult) || 1);
+          if (oldTotal > 0) {
+            const factor = nextKcal / oldTotal;
+            item.calories = round1(item.calories * factor);
+            item.protein_g = round1(item.protein_g * factor);
+            item.carbs_g = round1(item.carbs_g * factor);
+            item.fat_g = round1(item.fat_g * factor);
+          } else {
+            item.calories = nextKcal;
+            item.mult = 1;
+          }
+        }
+      }
+    });
+
+    modalSheet.addEventListener('change', (e) => {
+      if (e.target.dataset && e.target.dataset.editKcal !== undefined) {
+        renderModal();
+      }
+    });
+
+    modalSheet.addEventListener('submit', async (e) => {
+      if (e.target.id === 'modal-weight-form') {
+        e.preventDefault();
+        const dateVal = document.getElementById('mw-date').value;
+        const kgVal = document.getElementById('mw-kg').value;
+        const noteVal = document.getElementById('mw-note').value;
+        const ok = await persistWeight(dateVal, kgVal, noteVal);
+        if (ok) {
+          state.modal = null;
+          renderModal();
+        }
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // BOOT
+  // --------------------------------------------------------------------------
+  applyTheme(state.cfg.theme);
+  wireStaticListeners();
+  loadBootstrap(localTodayIso());
+
+  if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+})();

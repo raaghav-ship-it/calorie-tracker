@@ -1,0 +1,19 @@
+{
+  "name": "SnapCal — Photo Calorie & Weight Tracker",
+  "short_name": "SnapCal",
+  "description": "Free mobile photo calorie, macro, and optional weight tracker backed by Gemini Flash and Google Sheets.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1120",
+  "theme_color": "#10b981",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
