@@ -8,12 +8,12 @@
  *   APP_PIN                Personal PIN (shared with your PWA Settings)
  *
  * Optional Script Properties:
- *   GEMINI_MODEL           Default: "gemini-3.8-flash"
- *   GEMINI_FALLBACK_MODEL  Default: "gemini-3.5-flash-lite"
+ *   GEMINI_MODEL           Default: "gemini-3.5-flash-lite"
+ *   GEMINI_FALLBACK_MODEL  Default: "gemini-3.8-flash"
  */
 
-var DEFAULT_PRIMARY_MODEL = 'gemini-3.8-flash';
-var DEFAULT_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+var DEFAULT_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+var DEFAULT_FALLBACK_MODEL = 'gemini-3.8-flash';
 
 function doGet(e) {
   try {
@@ -179,6 +179,61 @@ function round1_(n) {
 // GEMINI VISION + TEXT ANALYZER (Isolated for easy model swapping)
 // ============================================================================
 
+function buildThinkingConfig_(model, scanMode) {
+  var m = String(model || '').toLowerCase();
+  if (m.indexOf('gemini-2.5') === 0) {
+    return { thinkingBudget: scanMode === 'detailed' ? 256 : 0 };
+  }
+  if (m.indexOf('flash-lite') !== -1) {
+    return { thinkingLevel: scanMode === 'detailed' ? 'low' : 'minimal' };
+  }
+  // gemini-3.8-flash and gemini-4-hydrogen reject 'minimal' with HTTP 400; 'low' is their fastest level
+  return { thinkingLevel: 'low' };
+}
+
+function buildGeminiRequestBody_(parts, model, scanMode, includeSpeedFlags) {
+  var genConfig = {
+    temperature: 0.2,
+    maxOutputTokens: 1024,
+    responseMimeType: 'application/json',
+    responseSchema: {
+      type: 'OBJECT',
+      properties: {
+        title: { type: 'STRING' },
+        suggestedMealType: { type: 'STRING', enum: ['Breakfast', 'Lunch', 'Snacks', 'Dinner'] },
+        assumptions: { type: 'STRING' },
+        items: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              name: { type: 'STRING' },
+              calories: { type: 'NUMBER' },
+              protein_g: { type: 'NUMBER' },
+              carbs_g: { type: 'NUMBER' },
+              fat_g: { type: 'NUMBER' },
+              fiber_g: { type: 'NUMBER' },
+              confidence: { type: 'STRING', enum: ['High', 'Med', 'Low'] }
+            },
+            required: ['name', 'calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'confidence']
+          }
+        }
+      },
+      required: ['title', 'suggestedMealType', 'assumptions', 'items']
+    }
+  };
+
+  if (includeSpeedFlags) {
+    genConfig.mediaResolution = 'MEDIA_RESOLUTION_MEDIUM';
+    genConfig.thinkingConfig = buildThinkingConfig_(model, scanMode);
+  }
+
+  return {
+    contents: [{ role: 'user', parts: parts }],
+    generationConfig: genConfig
+  };
+}
+
 function callGeminiAnalyze_(payload, props) {
   var apiKey = props.getProperty('GEMINI_API_KEY');
   if (!apiKey || String(apiKey).trim() === '') {
@@ -191,22 +246,28 @@ function callGeminiAnalyze_(payload, props) {
     return { ok: false, error: 'Provide a meal photo or a short food description.' };
   }
 
+  var scanMode = payload.scanMode === 'detailed' ? 'detailed' : 'fast';
   var primary = String(props.getProperty('GEMINI_MODEL') || DEFAULT_PRIMARY_MODEL).trim();
   var fallback = String(props.getProperty('GEMINI_FALLBACK_MODEL') || DEFAULT_FALLBACK_MODEL).trim();
+  var order = scanMode === 'fast'
+    ? ['gemini-3.5-flash-lite', primary, fallback, 'gemini-flash-latest']
+    : [primary, fallback, 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
+
   var candidates = [];
-  [primary, fallback, 'gemini-flash-latest'].forEach(function (m) {
+  order.forEach(function (m) {
     if (m && candidates.indexOf(m) === -1) candidates.push(m);
   });
 
   var mealHint = payload.mealType ? ('Expected meal slot: ' + payload.mealType + '.') : '';
   var systemPrompt = [
-    'You are an accurate clinical nutritionist specializing in Indian home-cooked meals, South/North Indian dishes, restaurant plates, and everyday global foods.',
-    'Analyze the meal photo (if provided) and the user note (if provided) to return a realistic itemized nutrition breakdown.',
+    'You are an accurate, concise nutritionist specializing in Indian meals (banana-leaf thalis, curries, dosas, rotis) and everyday global foods.',
+    'Analyze the photo and/or user note to return a realistic itemized JSON nutrition breakdown.',
     'Guidelines:',
-    '1. Use clear household quantities in item names (e.g., "Phulka (2 pcs)", "Dal Tadka (1 katori)", "Paneer Bhurji (120g)", "Filter Coffee (150ml)").',
-    '2. Respect cooking details in the user note (e.g., "1 tsp ghee", "less oil", "no sugar", "toned milk") when estimating fat and calories.',
-    '3. Keep protein, carbs, fat, fiber, and calories internally consistent (calories roughly = 4*P + 4*C + 9*F).',
-    '4. Rate confidence per item as "High", "Med", or "Low" based on visual clarity and hidden-ingredient ambiguity.',
+    '1. Keep item names short with household units (e.g., "Rice (1.5 cups)", "Chicken Curry (1 katori)", "Phulka (2 pcs)").',
+    '2. Return at most 8-10 main items: group tiny condiments, pickles, papad, or garnishes into one combined item.',
+    '3. Respect cooking details in the note (e.g., "1 tsp ghee", "less oil", "no sugar") when estimating fat and calories.',
+    '4. Keep calories consistent with macros (~4*P + 4*C + 9*F) and keep assumptions under 15 words.',
+    '5. Rate confidence per item as "High", "Med", or "Low".',
     mealHint
   ].join('\n');
 
@@ -214,7 +275,7 @@ function callGeminiAnalyze_(payload, props) {
   if (userNote) {
     parts.push({ text: 'User note / description: ' + userNote });
   } else {
-    parts.push({ text: 'Identify every food item visible on the plate and estimate portions conservatively.' });
+    parts.push({ text: 'Identify the main items on the plate and estimate portions concisely.' });
   }
   if (hasImage) {
     parts.push({
@@ -225,56 +286,37 @@ function callGeminiAnalyze_(payload, props) {
     });
   }
 
-  var reqBody = {
-    contents: [{ role: 'user', parts: parts }],
-    generationConfig: {
-      temperature: 0.2,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: 'OBJECT',
-        properties: {
-          title: { type: 'STRING' },
-          suggestedMealType: { type: 'STRING', enum: ['Breakfast', 'Lunch', 'Snacks', 'Dinner'] },
-          assumptions: { type: 'STRING' },
-          items: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: {
-                name: { type: 'STRING' },
-                calories: { type: 'NUMBER' },
-                protein_g: { type: 'NUMBER' },
-                carbs_g: { type: 'NUMBER' },
-                fat_g: { type: 'NUMBER' },
-                fiber_g: { type: 'NUMBER' },
-                confidence: { type: 'STRING', enum: ['High', 'Med', 'Low'] }
-              },
-              required: ['name', 'calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'confidence']
-            }
-          }
-        },
-        required: ['title', 'suggestedMealType', 'assumptions', 'items']
-      }
-    }
-  };
-
   var lastError = 'Gemini request failed.';
   for (var i = 0; i < candidates.length; i++) {
     var model = candidates[i];
     var url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
       encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey);
 
+    var t0 = Date.now();
     var res = UrlFetchApp.fetch(url, {
       method: 'post',
       contentType: 'application/json',
-      payload: JSON.stringify(reqBody),
+      payload: JSON.stringify(buildGeminiRequestBody_(parts, model, scanMode, true)),
       muteHttpExceptions: true
     });
 
     var code = res.getResponseCode();
     var text = res.getContentText();
 
+    // Defensive retry without speed flags if a specific model/alias rejects thinkingConfig or mediaResolution
+    if (code === 400 && /thinking|mediaResolution/i.test(text)) {
+      res = UrlFetchApp.fetch(url, {
+        method: 'post',
+        contentType: 'application/json',
+        payload: JSON.stringify(buildGeminiRequestBody_(parts, model, scanMode, false)),
+        muteHttpExceptions: true
+      });
+      code = res.getResponseCode();
+      text = res.getContentText();
+    }
+
     if (code >= 200 && code < 300) {
+      var aiMs = Date.now() - t0;
       var parsed = JSON.parse(text);
       var rawJson = parsed &&
         parsed.candidates &&
@@ -290,7 +332,7 @@ function callGeminiAnalyze_(payload, props) {
       }
 
       var analysis = JSON.parse(rawJson);
-      return { ok: true, modelUsed: model, analysis: analysis };
+      return { ok: true, modelUsed: model, scanMode: scanMode, aiMs: aiMs, analysis: analysis };
     }
 
     lastError = 'Gemini HTTP ' + code + ' (' + model + '): ' + text.slice(0, 260);

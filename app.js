@@ -250,7 +250,7 @@
         const img = new Image();
         img.onerror = () => reject(new Error('Invalid image format.'));
         img.onload = () => {
-          const maxEdge = 1024;
+          const maxEdge = 640;
           let { width, height } = img;
           if (width > maxEdge || height > maxEdge) {
             if (width >= height) {
@@ -268,7 +268,7 @@
           const ctx = canvas.getContext('2d');
           ctx.drawImage(img, 0, 0, width, height);
 
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.70);
           const base64 = dataUrl.split(',')[1];
           const kb = Math.round((base64.length * 3) / 4 / 1024);
 
@@ -1226,13 +1226,16 @@
     `).join('');
 
     let resultsSection = '';
+    const isDemo = state.cfg.demoMode || !state.cfg.appsScriptUrl;
+    const scanMode = m.scanMode === 'detailed' ? 'detailed' : 'fast';
+    const targetModelName = isDemo
+      ? 'Demo Analyzer'
+      : (scanMode === 'fast' ? 'gemini-3.5-flash-lite' : (state.cfg.primaryModel || 'Gemini AI'));
+
     if (m.analyzing) {
-      const activeModelLabel = (state.cfg.demoMode || !state.cfg.appsScriptUrl)
-        ? 'Demo Analyzer'
-        : esc(state.cfg.primaryModel || 'Gemini AI');
       resultsSection = `
         <div class="banner-info">
-          <strong>Scanning meal with ${activeModelLabel}...</strong>
+          <strong>Scanning meal with ${esc(targetModelName)} (${scanMode === 'fast' ? 'Fast' : 'Detailed'})...</strong>
           Please wait a moment.
         </div>
       `;
@@ -1267,12 +1270,16 @@
         `;
       }).join('');
 
+      const timingBadge = m.modelUsed
+        ? `<div class="tabular" style="font-size:12px; color:var(--muted);">Model: <strong>${esc(m.modelUsed)}</strong>${m.elapsedSec ? ` · ${esc(m.elapsedSec)}s` : ''}${m.aiSec ? ` (AI ${esc(m.aiSec)}s)` : ''}</div>`
+        : '';
+
       resultsSection = `
         <div class="card" style="background:var(--surface-2); display:flex; justify-content:space-between; align-items:center; gap:8px;">
           <div>
             <div style="font-size:12px; color:var(--muted);">Total (${esc(m.mealType)})</div>
             <div class="tabular" style="font-size:18px; font-weight:800;">${totals.calories} kcal</div>
-            ${m.modelUsed ? `<div style="font-size:12px; color:var(--muted);">Model: <strong>${esc(m.modelUsed)}</strong></div>` : ''}
+            ${timingBadge}
           </div>
           <div class="tabular" style="text-align:right; font-size:12px; color:var(--muted);">
             <div>P ${totals.protein}g · C ${totals.carbs}g</div>
@@ -1361,8 +1368,16 @@
         <input id="modal-note" class="input" type="text" value="${esc(m.note)}" placeholder="e.g. home-cooked, 1 tsp ghee, 2 phulkas" />
       </div>
 
+      <div class="section-header">
+        <span style="font-size:12px; font-weight:600; color:var(--muted);">Scan Speed</span>
+        <div class="chip-group">
+          <button type="button" class="chip-btn ${scanMode === 'fast' ? 'active' : ''}" data-scan-mode="fast">⚡ Fast (&lt;5s)</button>
+          <button type="button" class="chip-btn ${scanMode === 'detailed' ? 'active' : ''}" data-scan-mode="detailed">🎯 Detailed</button>
+        </div>
+      </div>
+
       <button type="button" class="btn ${m.items && m.items.length ? 'btn-secondary' : 'btn-primary'} btn-full" id="btn-run-analyze" ${m.analyzing ? 'disabled' : ''}>
-        ${m.items && m.items.length ? 'Re-Analyze with AI' : (state.cfg.demoMode || !state.cfg.appsScriptUrl ? 'Analyze Meal (Demo)' : 'Analyze with ' + esc(state.cfg.primaryModel || 'Gemini AI'))}
+        ${m.items && m.items.length ? 'Re-Analyze with AI' : (isDemo ? 'Analyze Meal (Demo)' : 'Analyze with ' + esc(targetModelName))}
       </button>
 
       ${resultsSection}
@@ -1378,9 +1393,12 @@
       photo,
       note,
       mealType: mealType || defaultSlotByHour(),
+      scanMode: 'fast',
       title: '',
       assumptions: '',
       modelUsed: '',
+      elapsedSec: '',
+      aiSec: '',
       items: [],
       analyzing: false,
       saving: false,
@@ -1403,6 +1421,7 @@
 
     m.analyzing = true;
     renderModal();
+    const tStart = performance.now();
 
     try {
       let res;
@@ -1414,13 +1433,16 @@
           imageBase64: m.photo ? m.photo.base64 : '',
           mimeType: m.photo ? m.photo.mimeType : '',
           note: m.note,
-          mealType: m.mealType
+          mealType: m.mealType,
+          scanMode: m.scanMode || 'fast'
         });
       }
 
       const a = res.analysis || {};
       m.modelUsed = res.modelUsed || '';
-      if (!(state.cfg.demoMode || !state.cfg.appsScriptUrl) && res.modelUsed) {
+      m.elapsedSec = ((performance.now() - tStart) / 1000).toFixed(1);
+      m.aiSec = res.aiMs ? (res.aiMs / 1000).toFixed(1) : '';
+      if (m.scanMode === 'detailed' && !(state.cfg.demoMode || !state.cfg.appsScriptUrl) && res.modelUsed) {
         state.cfg.primaryModel = res.modelUsed;
         saveConfig(state.cfg);
       }
@@ -1757,6 +1779,13 @@
       if (slotBtn && state.modal) {
         state.modal.mealType = slotBtn.dataset.modalSlot;
         state.modal.slotLocked = true;
+        renderModal();
+        return;
+      }
+
+      const modeBtn = e.target.closest('[data-scan-mode]');
+      if (modeBtn && state.modal) {
+        state.modal.scanMode = modeBtn.dataset.scanMode;
         renderModal();
         return;
       }
