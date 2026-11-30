@@ -1236,6 +1236,15 @@
     });
   }
 
+  function getSallyAudioEl() {
+    const el = document.getElementById('sally-audio-player');
+    if (el) {
+      el.playsInline = true;
+      return el;
+    }
+    return sallyRun.audioEl;
+  }
+
   async function loadSallyAudioFromDB() {
     try {
       const db = await openSallyAudioDB();
@@ -1246,8 +1255,10 @@
         if (rec && rec.blob) {
           if (sallyRun.audioUrl) URL.revokeObjectURL(sallyRun.audioUrl);
           sallyRun.audioUrl = URL.createObjectURL(rec.blob);
-          sallyRun.audioEl = new Audio(sallyRun.audioUrl);
-          sallyRun.audioEl.preload = 'auto';
+          const el = getSallyAudioEl() || new Audio();
+          el.src = sallyRun.audioUrl;
+          el.load();
+          sallyRun.audioEl = el;
           state.sallyAudioName = rec.name || 'Bring Sally Up';
           if (state.activeTab === 'trends' && state.trendsSubTab === 'sally') render();
         }
@@ -1262,8 +1273,10 @@
       tx.objectStore('audio').put({ id: 'song', name: file.name, blob: file });
       if (sallyRun.audioUrl) URL.revokeObjectURL(sallyRun.audioUrl);
       sallyRun.audioUrl = URL.createObjectURL(file);
-      sallyRun.audioEl = new Audio(sallyRun.audioUrl);
-      sallyRun.audioEl.preload = 'auto';
+      const el = getSallyAudioEl() || new Audio();
+      el.src = sallyRun.audioUrl;
+      el.load();
+      sallyRun.audioEl = el;
       state.sallyAudioName = file.name;
       render();
       showToast(`Loaded "${file.name}" for offline playback!`);
@@ -1280,6 +1293,8 @@
     } catch (_) {}
     if (sallyRun.audioEl) {
       sallyRun.audioEl.pause();
+      sallyRun.audioEl.removeAttribute('src');
+      sallyRun.audioEl.load();
       sallyRun.audioEl = null;
     }
     if (sallyRun.audioUrl) {
@@ -1288,10 +1303,22 @@
     }
     state.sallyAudioName = '';
     render();
-    showToast('Switched to built-in UP/DOWN audio cues.');
+    showToast('Switched to built-in voice + beat cues.');
   }
 
-  function playTone(freq, durationMs, gainVal = 0.18) {
+  function speakCue(text) {
+    try {
+      if (!('speechSynthesis' in window)) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 1.05;
+      u.pitch = 1.0;
+      u.volume = 1.0;
+      window.speechSynthesis.speak(u);
+    } catch (_) {}
+  }
+
+  function playTone(freq, durationMs, gainVal = 0.22) {
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
@@ -1300,7 +1327,7 @@
       if (ctx.state === 'suspended') ctx.resume();
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, ctx.currentTime);
       gain.gain.setValueAtTime(gainVal, ctx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + durationMs / 1000);
@@ -1320,10 +1347,18 @@
       clearInterval(sallyRun.timerId);
       sallyRun.timerId = null;
     }
+    if (sallyRun.beatId) {
+      clearInterval(sallyRun.beatId);
+      sallyRun.beatId = null;
+    }
+    if ('speechSynthesis' in window) {
+      try { window.speechSynthesis.cancel(); } catch (_) {}
+    }
     if (sallyRun.audioEl) {
       try {
         sallyRun.audioEl.pause();
         sallyRun.audioEl.currentTime = 0;
+        sallyRun.audioEl.muted = false;
       } catch (_) {}
     }
   }
@@ -1358,20 +1393,21 @@
   function startSallyChallenge() {
     stopSallyMediaAndTimers();
 
-    // Unlock AudioContext & HTMLAudio inside direct user tap (required on iOS Safari)
-    playTone(520, 90, 0.14);
+    // Unlock AudioContext, SpeechSynthesis & HTMLAudio synchronously inside direct tap (iOS Safari requirement)
+    playTone(520, 90, 0.18);
+    if (!sallyRun.audioEl && 'speechSynthesis' in window) {
+      try {
+        const unlock = new SpeechSynthesisUtterance('');
+        unlock.volume = 0;
+        window.speechSynthesis.speak(unlock);
+      } catch (_) {}
+    }
     if (sallyRun.audioEl) {
       try {
+        // Keep playing muted during countdown so iOS Safari never blocks unmuting at 0s
         sallyRun.audioEl.muted = true;
         sallyRun.audioEl.currentTime = 0;
-        const p = sallyRun.audioEl.play();
-        if (p && p.then) {
-          p.then(() => {
-            sallyRun.audioEl.pause();
-            sallyRun.audioEl.currentTime = 0;
-            sallyRun.audioEl.muted = false;
-          }).catch(() => { sallyRun.audioEl.muted = false; });
-        }
+        sallyRun.audioEl.play().catch(() => {});
       } catch (_) {}
     }
 
@@ -1386,7 +1422,7 @@
     sallyRun.prepId = setInterval(() => {
       sallyRun.prepLeft -= 1;
       if (sallyRun.prepLeft > 0) {
-        playTone(520, 90, 0.14);
+        playTone(520, 90, 0.18);
         updateSallyTimerDom();
       } else {
         clearInterval(sallyRun.prepId);
@@ -1397,19 +1433,32 @@
   }
 
   function beginSallySongAndTimer() {
-    playTone(880, 180, 0.22);
+    playTone(880, 180, 0.24);
     sallyRun.phase = 'running';
     sallyRun.startedAt = performance.now();
     sallyRun.elapsedSec = 0;
     sallyRun.lastCueIdx = -1;
     sallyRun.currentCue = 'UP';
 
-    if (sallyRun.audioEl) {
+    if (sallyRun.audioEl && sallyRun.audioUrl) {
       try {
-        sallyRun.audioEl.muted = false;
         sallyRun.audioEl.currentTime = 0;
-        sallyRun.audioEl.play().catch(() => {});
+        sallyRun.audioEl.muted = false;
+        if (sallyRun.audioEl.paused) {
+          sallyRun.audioEl.play().catch(() => {
+            showToast('Tap Load Song or unmute iPhone if audio was blocked.', true);
+          });
+        }
       } catch (_) {}
+    } else {
+      // Built-in default mode: spoken cues + steady rhythmic pulse (~100 BPM)
+      speakCue('Go! Hold up');
+      let beatCount = 0;
+      sallyRun.beatId = setInterval(() => {
+        if (sallyRun.phase !== 'running') return;
+        beatCount += 1;
+        playTone(beatCount % 4 === 1 ? 220 : 165, 70, 0.14);
+      }, 600);
     }
 
     render();
@@ -1417,21 +1466,26 @@
 
     sallyRun.timerId = setInterval(() => {
       if (sallyRun.phase !== 'running') return;
-      const elapsed = sallyRun.audioEl && !sallyRun.audioEl.paused && sallyRun.audioEl.currentTime > 0
+      const elapsed = sallyRun.audioEl && sallyRun.audioUrl && !sallyRun.audioEl.paused && sallyRun.audioEl.currentTime > 0
         ? sallyRun.audioEl.currentTime
         : (performance.now() - sallyRun.startedAt) / 1000;
 
       sallyRun.elapsedSec = elapsed;
 
-      // Sync visual UP/DOWN cue (and play cue tones if no MP3 song is loaded)
+      // Sync visual UP/DOWN cue (and speak + chime if no MP3 song is loaded)
       for (let i = sallyRun.lastCueIdx + 1; i < SALLY_CUES.length; i++) {
         if (elapsed >= SALLY_CUES[i][0]) {
           sallyRun.lastCueIdx = i;
           const cue = SALLY_CUES[i][1];
           sallyRun.currentCue = cue;
-          if (!sallyRun.audioEl) {
-            if (cue === 'UP') playTone(740, 140, 0.18);
-            else if (cue === 'DOWN') playTone(360, 160, 0.18);
+          if (!sallyRun.audioEl || !sallyRun.audioUrl) {
+            if (cue === 'UP') {
+              playTone(760, 140, 0.22);
+              speakCue('Bring Sally up');
+            } else if (cue === 'DOWN') {
+              playTone(340, 160, 0.22);
+              speakCue('Bring Sally down');
+            }
           }
         } else {
           break;
@@ -1701,10 +1755,10 @@
         <div class="sally-audio-bar">
           <div style="min-width:0; flex:1;">
             <div style="font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-              ${state.sallyAudioName ? `🎵 ${esc(state.sallyAudioName)}` : '🔔 Built-in UP/DOWN Cue Beeps'}
+              ${state.sallyAudioName ? `🎵 ${esc(state.sallyAudioName)}` : '🗣️ Built-in Voice + Beat Cues'}
             </div>
             <div style="font-size:12px; color:var(--muted);">
-              ${state.sallyAudioName ? 'Saved offline on device' : 'Load Moby — Flower MP3/M4A once for real song'}
+              ${state.sallyAudioName ? 'Saved offline · plays automatically at 0s' : 'Load MP3, M4A, or WAV once for the real song'}
             </div>
           </div>
           <div style="display:flex; gap:6px; shrink:0;">

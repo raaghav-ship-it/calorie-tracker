@@ -79,7 +79,8 @@
   <!-- Hidden File Inputs for Camera, Gallery & Bring Sally Up Song -->
   <input id="camera-input" type="file" accept="image/*" capture="environment" hidden />
   <input id="gallery-input" type="file" accept="image/*" hidden />
-  <input id="sally-audio-input" type="file" accept="audio/*" hidden />
+  <input id="sally-audio-input" type="file" accept=".mp3,.m4a,.wav,.aac,audio/mpeg,audio/mp4,audio/wav,audio/x-m4a,audio/*" hidden />
+  <audio id="sally-audio-player" playsinline preload="auto"></audio>
 
   <!-- Bottom Sheet Modal (Snap & AI Breakdown / Quick Weight) -->
   <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
