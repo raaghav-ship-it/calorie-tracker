@@ -367,6 +367,7 @@
     cfg: loadConfig(),
     activeTab: 'today',
     selectedDate: localTodayIso(),
+    showDetailedLog: false,
     targets: { calories: 2000, protein: 130, carbs: 220, fat: 65, goalWeight: 72, fiber: 30 },
     meals: [],
     dailySeries: [],
@@ -379,6 +380,213 @@
     modal: null,
     pendingSlot: defaultSlotByHour()
   };
+
+  let autoSaveTimer = null;
+
+  function getLastWeightKg() {
+    if (state.weights && state.weights.length) {
+      const sorted = state.weights.slice().sort((a, b) => a.date.localeCompare(b.date));
+      const latest = Number(sorted[sorted.length - 1].weightKg);
+      if (isFinite(latest) && latest >= 35 && latest <= 180) return round1(latest);
+    }
+    const gw = Number(state.targets && state.targets.goalWeight);
+    if (isFinite(gw) && gw >= 35 && gw <= 180) return round1(gw);
+    return 70.0;
+  }
+
+  function renderWeightWheel(idPrefix, initialKg) {
+    const clamped = Math.max(35, Math.min(180.9, round1(Number(initialKg) || getLastWeightKg())));
+    const whole = Math.floor(clamped);
+    const dec = Math.round((clamped - whole) * 10) % 10;
+
+    let wholeItems = '';
+    for (let w = 35; w <= 180; w++) {
+      wholeItems += `<div class="wheel-item tabular ${w === whole ? 'active' : ''}" data-val="${w}">${w}</div>`;
+    }
+    let decItems = '';
+    for (let d = 0; d <= 9; d++) {
+      decItems += `<div class="wheel-item tabular ${d === dec ? 'active' : ''}" data-val="${d}">${d}</div>`;
+    }
+
+    return `
+      <div class="wheel-wrap" data-wheel-id="${esc(idPrefix)}" data-initial-kg="${clamped.toFixed(1)}">
+        <input type="hidden" id="${esc(idPrefix)}-val" value="${clamped.toFixed(1)}" />
+        <div class="wheel-header">
+          <button type="button" class="wheel-nudge" data-wheel-nudge="-0.1">−0.1</button>
+          <span class="wheel-readout tabular" id="${esc(idPrefix)}-readout">${clamped.toFixed(1)} kg</span>
+          <button type="button" class="wheel-nudge" data-wheel-nudge="0.1">+0.1</button>
+        </div>
+        <div class="wheel-picker">
+          <div class="wheel-highlight"></div>
+          <div class="wheel-drum whole" data-wheel-part="whole">
+            <div class="wheel-spacer"></div>
+            ${wholeItems}
+            <div class="wheel-spacer"></div>
+          </div>
+          <span class="wheel-dot">.</span>
+          <div class="wheel-drum dec" data-wheel-part="dec">
+            <div class="wheel-spacer"></div>
+            ${decItems}
+            <div class="wheel-spacer"></div>
+          </div>
+          <span class="wheel-unit">kg</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function initWeightWheels(container, onChange) {
+    if (!container) return;
+    container.querySelectorAll('.wheel-wrap').forEach(wrap => {
+      const idPrefix = wrap.dataset.wheelId;
+      const wholeDrum = wrap.querySelector('[data-wheel-part="whole"]');
+      const decDrum = wrap.querySelector('[data-wheel-part="dec"]');
+      const hidden = wrap.querySelector(`#${idPrefix}-val`);
+      const readout = wrap.querySelector(`#${idPrefix}-readout`);
+      if (!wholeDrum || !decDrum || !hidden) return;
+
+      const ITEM_H = 40;
+      const MIN_W = 35;
+      const MAX_W = 180;
+      let currentVal = Number(wrap.dataset.initialKg) || getLastWeightKg();
+      let isProgrammatic = false;
+      let rafId = null;
+
+      function highlightActive(drum, idx) {
+        const items = drum.querySelectorAll('.wheel-item');
+        items.forEach((el, i) => el.classList.toggle('active', i === idx));
+      }
+
+      function scrollToValue(val, smooth) {
+        const clamped = Math.max(MIN_W, Math.min(MAX_W + 0.9, round1(val)));
+        const whole = Math.floor(clamped);
+        const dec = Math.round((clamped - whole) * 10) % 10;
+        const wIdx = Math.max(0, Math.min(MAX_W - MIN_W, whole - MIN_W));
+        const dIdx = Math.max(0, Math.min(9, dec));
+
+        currentVal = round1(whole + dec / 10);
+        hidden.value = currentVal.toFixed(1);
+        if (readout) readout.textContent = `${currentVal.toFixed(1)} kg`;
+        highlightActive(wholeDrum, wIdx);
+        highlightActive(decDrum, dIdx);
+
+        isProgrammatic = true;
+        const behavior = smooth ? 'smooth' : 'auto';
+        wholeDrum.scrollTo({ top: wIdx * ITEM_H, behavior });
+        decDrum.scrollTo({ top: dIdx * ITEM_H, behavior });
+        setTimeout(() => { isProgrammatic = false; }, smooth ? 260 : 40);
+      }
+
+      function syncFromScroll() {
+        const wIdx = Math.max(0, Math.min(MAX_W - MIN_W, Math.round(wholeDrum.scrollTop / ITEM_H)));
+        const dIdx = Math.max(0, Math.min(9, Math.round(decDrum.scrollTop / ITEM_H)));
+        const nextVal = round1((MIN_W + wIdx) + dIdx / 10);
+        highlightActive(wholeDrum, wIdx);
+        highlightActive(decDrum, dIdx);
+        if (nextVal !== currentVal) {
+          currentVal = nextVal;
+          hidden.value = currentVal.toFixed(1);
+          if (readout) readout.textContent = `${currentVal.toFixed(1)} kg`;
+          if (onChange && !isProgrammatic) onChange(currentVal, idPrefix);
+        }
+      }
+
+      const onScroll = () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(syncFromScroll);
+      };
+
+      wholeDrum.addEventListener('scroll', onScroll, { passive: true });
+      decDrum.addEventListener('scroll', onScroll, { passive: true });
+
+      wrap.addEventListener('click', (e) => {
+        const nudge = e.target.closest('[data-wheel-nudge]');
+        if (nudge) {
+          const delta = Number(nudge.dataset.wheelNudge) || 0;
+          const next = Math.max(MIN_W, Math.min(MAX_W + 0.9, round1(currentVal + delta)));
+          scrollToValue(next, true);
+          if (onChange) onChange(next, idPrefix);
+          return;
+        }
+        const item = e.target.closest('.wheel-item');
+        if (item) {
+          const drum = item.closest('.wheel-drum');
+          const val = Number(item.dataset.val);
+          if (drum === wholeDrum) {
+            const dec = Math.round((currentVal - Math.floor(currentVal)) * 10) % 10;
+            const next = round1(val + dec / 10);
+            scrollToValue(next, true);
+            if (onChange) onChange(next, idPrefix);
+          } else if (drum === decDrum) {
+            const whole = Math.floor(currentVal);
+            const next = round1(whole + val / 10);
+            scrollToValue(next, true);
+            if (onChange) onChange(next, idPrefix);
+          }
+        }
+      });
+
+      // Set initial scroll position immediately
+      scrollToValue(currentVal, false);
+    });
+  }
+
+  function stopAutoSaveTimer() {
+    if (autoSaveTimer) {
+      clearInterval(autoSaveTimer);
+      autoSaveTimer = null;
+    }
+  }
+
+  function cancelAutoSave() {
+    stopAutoSaveTimer();
+    if (!state.modal || state.modal.kind !== 'snap') return;
+    if (state.modal.autoSaveCancelled && state.modal.autoSaveSec === 0) return;
+    state.modal.autoSaveSec = 0;
+    state.modal.autoSaveCancelled = true;
+
+    const box = document.getElementById('auto-save-box');
+    if (box) {
+      box.classList.add('paused');
+      box.innerHTML = `<div class="auto-save-row"><span style="color:var(--muted);">Auto-save paused (edited) — tap Save when ready</span></div>`;
+    }
+    const saveBtn = document.getElementById('btn-save-meal');
+    if (saveBtn && !state.modal.saving) {
+      saveBtn.textContent = 'Save to Google Sheet';
+    }
+  }
+
+  function startAutoSaveTimer() {
+    stopAutoSaveTimer();
+    if (!state.modal || state.modal.kind !== 'snap' || !state.modal.items.length) return;
+    state.modal.autoSaveSec = 10;
+    state.modal.autoSaveCancelled = false;
+
+    autoSaveTimer = setInterval(() => {
+      const m = state.modal;
+      if (!m || m.kind !== 'snap' || m.autoSaveCancelled || m.saving || m.analyzing) {
+        stopAutoSaveTimer();
+        return;
+      }
+      m.autoSaveSec -= 1;
+
+      const label = document.getElementById('auto-save-countdown');
+      const fill = document.getElementById('auto-save-fill');
+      const saveBtn = document.getElementById('btn-save-meal');
+      if (label) label.textContent = `Auto-saving in ${Math.max(0, m.autoSaveSec)}s`;
+      if (fill) fill.style.width = `${Math.max(0, (m.autoSaveSec / 10) * 100)}%`;
+      if (saveBtn && !m.saving) {
+        saveBtn.textContent = m.autoSaveSec > 0
+          ? `Save Now (${m.autoSaveSec}s)`
+          : 'Saving...';
+      }
+
+      if (m.autoSaveSec <= 0) {
+        stopAutoSaveTimer();
+        saveCurrentModalMeal(true);
+      }
+    }, 1000);
+  }
 
   // --------------------------------------------------------------------------
   // THEME & TOAST
@@ -649,11 +857,32 @@
     }, { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 });
   }
 
+  function renderMiniRing(label, value, target, colorVar) {
+    const r = 27;
+    const circ = 2 * Math.PI * r;
+    const ratio = Math.min(1, target ? value / target : 0);
+    const offset = circ * (1 - ratio);
+    return `
+      <div class="macro-mini-item">
+        <div class="mini-ring-wrap">
+          <svg class="mini-ring-svg" viewBox="0 0 72 72">
+            <circle class="mini-ring-track" cx="36" cy="36" r="${r}" />
+            <circle class="mini-ring-progress" cx="36" cy="36" r="${r}"
+              stroke="${colorVar}" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" />
+          </svg>
+          <span class="mini-ring-val tabular">${round1(value)}g</span>
+        </div>
+        <span class="mini-ring-label">${label}</span>
+        <span class="mini-ring-target tabular">/ ${target}g</span>
+      </div>
+    `;
+  }
+
   function renderTodayTab() {
     const totals = getTodayTotals();
     const t = state.targets;
     const ratio = Math.min(1, totals.calories / (t.calories || 2000));
-    const r = 44;
+    const r = 78;
     const circ = 2 * Math.PI * r;
     const offset = circ * (1 - ratio);
     const diff = (t.calories || 2000) - totals.calories;
@@ -716,6 +945,9 @@
       `;
     }).join('');
 
+    const mealCount = state.meals.length;
+    const mealCountLabel = mealCount === 1 ? '1 meal logged' : `${mealCount} meals logged`;
+
     return `
       <!-- Date & Optional Weight Bar -->
       <div class="date-bar">
@@ -732,48 +964,48 @@
         </button>
       </div>
 
-      <!-- Macro Ring Dashboard Card -->
-      <section class="card macro-dashboard">
-        <div class="ring-wrap">
-          <svg class="ring-svg" viewBox="0 0 110 110">
-            <circle class="ring-track" cx="55" cy="55" r="${r}" />
-            <circle class="ring-progress ${isOver ? 'over' : ''}" cx="55" cy="55" r="${r}"
+      <!-- Hero Half-Screen Calorie Ring + 3 Small Macro Rings -->
+      <section class="card hero-rings-card">
+        <div class="hero-cal-wrap">
+          <svg class="hero-cal-svg" viewBox="0 0 192 192">
+            <circle class="hero-ring-track" cx="96" cy="96" r="${r}" />
+            <circle class="hero-ring-progress ${isOver ? 'over' : ''}" cx="96" cy="96" r="${r}"
               stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" />
           </svg>
-          <div class="ring-center">
-            <span class="ring-kcal tabular">${totals.calories}</span>
-            <span class="ring-sub tabular">/ ${t.calories} kcal</span>
+          <div class="hero-cal-center">
+            <span class="hero-cal-value tabular">${totals.calories}</span>
+            <span class="hero-cal-target tabular">/ ${t.calories} kcal</span>
+            <span class="hero-cal-left ${isOver ? 'over' : ''} tabular">
+              ${isOver ? `${Math.abs(diff)} over` : `${diff} left`}
+            </span>
           </div>
         </div>
 
-        <div class="macro-bars">
-          <div class="macro-top-row">
-            <span class="remaining-badge ${isOver ? 'over' : ''} tabular">
-              ${isOver ? `${Math.abs(diff)} kcal over` : `${diff} kcal left`}
-            </span>
-            <span class="fiber-pill tabular">Fiber ${round1(totals.fiber)}/${t.fiber}g</span>
-          </div>
+        <div class="macro-mini-grid">
+          ${renderMiniRing('Protein', totals.protein, t.protein, 'var(--accent-p)')}
+          ${renderMiniRing('Carbs', totals.carbs, t.carbs, 'var(--accent-c)')}
+          ${renderMiniRing('Fat', totals.fat, t.fat, 'var(--accent-f)')}
+        </div>
 
-          <div class="bar-item">
-            <div class="bar-labels"><span>Protein</span><span class="tabular">${round1(totals.protein)}/${t.protein}g</span></div>
-            <div class="bar-track"><div class="bar-fill" style="width:${pct(totals.protein, t.protein)}%; background: var(--accent-p);"></div></div>
-          </div>
-
-          <div class="bar-item">
-            <div class="bar-labels"><span>Carbs</span><span class="tabular">${round1(totals.carbs)}/${t.carbs}g</span></div>
-            <div class="bar-track"><div class="bar-fill" style="width:${pct(totals.carbs, t.carbs)}%; background: var(--accent-c);"></div></div>
-          </div>
-
-          <div class="bar-item">
-            <div class="bar-labels"><span>Fat</span><span class="tabular">${round1(totals.fat)}/${t.fat}g</span></div>
-            <div class="bar-track"><div class="bar-fill" style="width:${pct(totals.fat, t.fat)}%; background: var(--accent-f);"></div></div>
-          </div>
+        <div class="hero-meta-row">
+          <span class="fiber-pill tabular">Fiber ${round1(totals.fiber)}/${t.fiber}g</span>
+          <span class="fiber-pill tabular">${mealCountLabel}</span>
         </div>
       </section>
 
-      ${state.meals.length ? `<div class="swipe-hint-bar"><span>‹ Swipe left on any meal to delete</span></div>` : ''}
+      <!-- Detailed Log Toggle Button (Hidden by Default) -->
+      <button type="button" id="btn-toggle-detailed-log" class="detailed-log-btn ${state.showDetailedLog ? 'open' : ''}">
+        <div class="detailed-log-left">
+          <span class="detailed-log-title">${state.showDetailedLog ? 'Hide Detailed Log' : 'Detailed Log'}</span>
+          <span class="detailed-log-sub tabular">${mealCountLabel} · ${totals.calories} kcal</span>
+        </div>
+        <span class="detailed-log-chevron">⌄</span>
+      </button>
 
-      ${slotsHtml}
+      ${state.showDetailedLog ? `
+        ${mealCount ? `<div class="swipe-hint-bar"><span>‹ Swipe left on any meal to delete</span></div>` : ''}
+        ${slotsHtml}
+      ` : ''}
     `;
   }
 
@@ -1002,13 +1234,13 @@
         </div>
 
         <form id="weight-form" class="field-grid">
-          <div class="field">
+          <div class="field full">
             <label for="w-date">Date</label>
             <input id="w-date" class="input" type="date" value="${esc(state.selectedDate)}" required />
           </div>
-          <div class="field">
-            <label for="w-kg">Weight (kg)</label>
-            <input id="w-kg" class="input" type="number" step="0.1" min="20" max="350" placeholder="e.g. 74.4" required />
+          <div class="field full">
+            <label>Weight (Scroll Wheel — defaults to last weight)</label>
+            ${renderWeightWheel('tr-w', getLastWeightKg())}
           </div>
           <div class="field full">
             <label for="w-note">Optional Note</label>
@@ -1200,6 +1432,7 @@
 
     if (state.modal.kind === 'quickWeight') {
       const existing = state.weights.find(w => w.date === state.selectedDate);
+      const startKg = existing ? existing.weightKg : getLastWeightKg();
       sheet.innerHTML = `
         <div class="modal-handle"></div>
         <div class="section-header">
@@ -1207,13 +1440,13 @@
           <button class="btn btn-secondary btn-sm" id="btn-close-modal" type="button">Close</button>
         </div>
         <form id="modal-weight-form" class="field-grid">
-          <div class="field">
+          <div class="field full">
             <label for="mw-date">Date</label>
             <input id="mw-date" class="input" type="date" value="${esc(state.selectedDate)}" required />
           </div>
-          <div class="field">
-            <label for="mw-kg">Weight (kg)</label>
-            <input id="mw-kg" class="input" type="number" step="0.1" min="20" max="350" value="${existing ? existing.weightKg : ''}" placeholder="e.g. 74.4" required />
+          <div class="field full">
+            <label>Weight</label>
+            ${renderWeightWheel('mw-w', startKg)}
           </div>
           <div class="field full">
             <label for="mw-note">Optional Note</label>
@@ -1225,6 +1458,7 @@
           </div>
         </form>
       `;
+      initWeightWheels(sheet);
       return;
     }
 
@@ -1250,16 +1484,12 @@
     `).join('');
 
     let resultsSection = '';
-    const isDemo = state.cfg.demoMode || !state.cfg.appsScriptUrl;
     const scanMode = m.scanMode === 'detailed' ? 'detailed' : 'fast';
-    const targetModelName = isDemo
-      ? 'Demo Analyzer'
-      : (scanMode === 'fast' ? 'gemini-3.5-flash-lite' : (state.cfg.primaryModel || 'Gemini AI'));
 
     if (m.analyzing) {
       resultsSection = `
         <div class="banner-info">
-          <strong>Scanning meal with ${esc(targetModelName)} (${scanMode === 'fast' ? 'Fast' : 'Detailed'})...</strong>
+          <strong>Analyzing your meal...</strong>
           Please wait a moment.
         </div>
       `;
@@ -1294,16 +1524,32 @@
         `;
       }).join('');
 
-      const timingBadge = m.modelUsed
-        ? `<div class="tabular" style="font-size:12px; color:var(--muted);">Model: <strong>${esc(m.modelUsed)}</strong>${m.elapsedSec ? ` · ${esc(m.elapsedSec)}s` : ''}${m.aiSec ? ` (AI ${esc(m.aiSec)}s)` : ''}</div>`
-        : '';
+      const autoSaveActive = !m.autoSaveCancelled && m.autoSaveSec > 0 && !m.saving;
+      const autoSaveBox = autoSaveActive
+        ? `
+          <div id="auto-save-box" class="auto-save-box">
+            <div class="auto-save-row">
+              <span id="auto-save-countdown" class="tabular">Auto-saving in ${m.autoSaveSec}s</span>
+              <button type="button" class="auto-save-pause" id="btn-pause-autosave">Pause</button>
+            </div>
+            <div class="auto-save-track">
+              <div id="auto-save-fill" class="auto-save-fill" style="width:${(m.autoSaveSec / 10) * 100}%;"></div>
+            </div>
+          </div>
+        `
+        : (m.autoSaveCancelled && !m.saving ? `
+          <div id="auto-save-box" class="auto-save-box paused">
+            <div class="auto-save-row">
+              <span style="color:var(--muted);">Auto-save paused (edited) — tap Save when ready</span>
+            </div>
+          </div>
+        ` : '');
 
       resultsSection = `
         <div class="card" style="background:var(--surface-2); display:flex; justify-content:space-between; align-items:center; gap:8px;">
           <div>
             <div style="font-size:12px; color:var(--muted);">Total (${esc(m.mealType)})</div>
             <div class="tabular" style="font-size:18px; font-weight:800;">${totals.calories} kcal</div>
-            ${timingBadge}
           </div>
           <div class="tabular" style="text-align:right; font-size:12px; color:var(--muted);">
             <div>P ${totals.protein}g · C ${totals.carbs}g</div>
@@ -1356,19 +1602,21 @@
         </button>
         ${m.showWeight ? `
           <div class="field-grid" style="padding:10px; border-radius:12px; background:var(--surface-2); border:1px solid var(--border);">
-            <div class="field">
-              <label for="opt-w-kg">Weight (kg)</label>
-              <input id="opt-w-kg" class="input" type="number" step="0.1" min="20" max="350" value="${esc(m.optionalWeight)}" placeholder="e.g. 74.4" />
+            <div class="field full">
+              <label>Weight</label>
+              ${renderWeightWheel('opt-w', m.optionalWeight ? Number(m.optionalWeight) : getLastWeightKg())}
             </div>
-            <div class="field">
+            <div class="field full">
               <label for="opt-w-note">Weight Note</label>
               <input id="opt-w-note" class="input" type="text" value="${esc(m.weightNote)}" placeholder="Morning fasted" />
             </div>
           </div>
         ` : ''}
 
+        ${autoSaveBox}
+
         <button type="button" class="btn btn-primary btn-full" id="btn-save-meal" ${m.saving ? 'disabled' : ''}>
-          ${m.saving ? 'Saving to Google Sheet...' : 'Save to Google Sheet'}
+          ${m.saving ? 'Saving to Google Sheet...' : (autoSaveActive ? `Save Now (${m.autoSaveSec}s)` : 'Save to Google Sheet')}
         </button>
       `;
     }
@@ -1401,17 +1649,27 @@
       </div>
 
       <button type="button" class="btn ${m.items && m.items.length ? 'btn-secondary' : 'btn-primary'} btn-full" id="btn-run-analyze" ${m.analyzing ? 'disabled' : ''}>
-        ${m.items && m.items.length ? 'Re-Analyze with AI' : (isDemo ? 'Analyze Meal (Demo)' : 'Analyze with ' + esc(targetModelName))}
+        ${m.items && m.items.length ? 'Re-Analyze' : 'Analyze Meal'}
       </button>
 
       ${resultsSection}
     `;
+
+    if (m.showWeight) {
+      initWeightWheels(sheet, (val) => {
+        if (state.modal) {
+          state.modal.optionalWeight = val.toFixed(1);
+          cancelAutoSave();
+        }
+      });
+    }
   }
 
   // --------------------------------------------------------------------------
   // MODAL ACTIONS
   // --------------------------------------------------------------------------
   function openSnapModal({ photo = null, note = '', mealType = null, autoAnalyze = false }) {
+    stopAutoSaveTimer();
     state.modal = {
       kind: 'snap',
       photo,
@@ -1420,12 +1678,11 @@
       scanMode: 'fast',
       title: '',
       assumptions: '',
-      modelUsed: '',
-      elapsedSec: '',
-      aiSec: '',
       items: [],
       analyzing: false,
       saving: false,
+      autoSaveSec: 0,
+      autoSaveCancelled: false,
       showAddItem: false,
       showWeight: false,
       optionalWeight: '',
@@ -1443,9 +1700,11 @@
       return;
     }
 
+    stopAutoSaveTimer();
     m.analyzing = true;
+    m.autoSaveSec = 0;
+    m.autoSaveCancelled = false;
     renderModal();
-    const tStart = performance.now();
 
     try {
       let res;
@@ -1463,13 +1722,6 @@
       }
 
       const a = res.analysis || {};
-      m.modelUsed = res.modelUsed || '';
-      m.elapsedSec = ((performance.now() - tStart) / 1000).toFixed(1);
-      m.aiSec = res.aiMs ? (res.aiMs / 1000).toFixed(1) : '';
-      if (m.scanMode === 'detailed' && !(state.cfg.demoMode || !state.cfg.appsScriptUrl) && res.modelUsed) {
-        state.cfg.primaryModel = res.modelUsed;
-        saveConfig(state.cfg);
-      }
       m.title = a.title || m.note || 'Logged Meal';
       if (a.suggestedMealType && SLOTS.includes(a.suggestedMealType) && !m.slotLocked) {
         m.mealType = a.suggestedMealType;
@@ -1479,16 +1731,24 @@
     } catch (err) {
       showToast(err.message || 'AI scan failed.', true);
     } finally {
-      if (state.modal) {
-        state.modal.analyzing = false;
+      if (state.modal && state.modal === m) {
+        m.analyzing = false;
+        if (m.items.length > 0) {
+          m.autoSaveSec = 10;
+          m.autoSaveCancelled = false;
+        }
         renderModal();
+        if (m.items.length > 0) {
+          startAutoSaveTimer();
+        }
       }
     }
   }
 
-  async function saveCurrentModalMeal() {
+  async function saveCurrentModalMeal(isAuto = false) {
+    stopAutoSaveTimer();
     const m = state.modal;
-    if (!m || !m.items.length) return;
+    if (!m || !m.items.length || m.saving) return;
 
     const totals = getModalTotals();
     const summary = m.items
@@ -1519,7 +1779,7 @@
       );
       state.modal = null;
       renderModal();
-      showToast(`Logged ${totals.calories} kcal to ${m.mealType}!`);
+      showToast(isAuto ? `Auto-saved ${totals.calories} kcal to ${m.mealType}!` : `Logged ${totals.calories} kcal to ${m.mealType}!`);
     } catch (err) {
       m.saving = false;
       renderModal();
@@ -1537,6 +1797,7 @@
       main.innerHTML = renderTodayTab();
     } else if (state.activeTab === 'trends') {
       main.innerHTML = renderTrendsTab();
+      initWeightWheels(main);
     } else {
       main.innerHTML = renderSettingsTab();
     }
@@ -1757,6 +2018,12 @@
         return;
       }
 
+      if (e.target.closest('#btn-toggle-detailed-log')) {
+        state.showDetailedLog = !state.showDetailedLog;
+        render();
+        return;
+      }
+
       const wRange = e.target.closest('[data-w-range]');
       if (wRange) {
         const val = wRange.dataset.wRange;
@@ -1822,11 +2089,10 @@
       if (e.target.id === 'weight-form') {
         e.preventDefault();
         const dateVal = document.getElementById('w-date').value;
-        const kgVal = document.getElementById('w-kg').value;
+        const kgVal = document.getElementById('tr-w-val').value;
         const noteVal = document.getElementById('w-note').value;
         const ok = await persistWeight(dateVal, kgVal, noteVal);
         if (ok) {
-          document.getElementById('w-kg').value = '';
           document.getElementById('w-note').value = '';
         }
         return;
@@ -1886,6 +2152,7 @@
 
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) {
+        stopAutoSaveTimer();
         state.modal = null;
         renderModal();
       }
@@ -1893,12 +2160,14 @@
 
     modalSheet.addEventListener('click', (e) => {
       if (e.target.closest('#btn-close-modal')) {
+        stopAutoSaveTimer();
         state.modal = null;
         renderModal();
         return;
       }
 
       if (e.target.closest('#btn-goto-trends')) {
+        stopAutoSaveTimer();
         state.modal = null;
         renderModal();
         state.activeTab = 'trends';
@@ -1906,8 +2175,14 @@
         return;
       }
 
+      if (e.target.closest('#btn-pause-autosave')) {
+        cancelAutoSave();
+        return;
+      }
+
       const slotBtn = e.target.closest('[data-modal-slot]');
       if (slotBtn && state.modal) {
+        cancelAutoSave();
         state.modal.mealType = slotBtn.dataset.modalSlot;
         state.modal.slotLocked = true;
         renderModal();
@@ -1916,6 +2191,7 @@
 
       const modeBtn = e.target.closest('[data-scan-mode]');
       if (modeBtn && state.modal) {
+        cancelAutoSave();
         state.modal.scanMode = modeBtn.dataset.scanMode;
         renderModal();
         return;
@@ -1928,6 +2204,7 @@
 
       const multBtn = e.target.closest('[data-item-idx]');
       if (multBtn && state.modal) {
+        cancelAutoSave();
         const idx = Number(multBtn.dataset.itemIdx);
         const mult = Number(multBtn.dataset.mult);
         if (state.modal.items[idx]) {
@@ -1939,6 +2216,7 @@
 
       const remBtn = e.target.closest('[data-remove-item]');
       if (remBtn && state.modal) {
+        cancelAutoSave();
         const idx = Number(remBtn.dataset.removeItem);
         state.modal.items.splice(idx, 1);
         renderModal();
@@ -1946,12 +2224,14 @@
       }
 
       if (e.target.closest('#btn-toggle-add-item') && state.modal) {
+        cancelAutoSave();
         state.modal.showAddItem = !state.modal.showAddItem;
         renderModal();
         return;
       }
 
       if (e.target.closest('#btn-confirm-add-item') && state.modal) {
+        cancelAutoSave();
         const name = document.getElementById('add-it-name').value.trim();
         const cal = Number(document.getElementById('add-it-cal').value) || 0;
         const p = Number(document.getElementById('add-it-p').value) || 0;
@@ -1968,20 +2248,29 @@
       }
 
       if (e.target.closest('#btn-toggle-opt-weight') && state.modal) {
+        cancelAutoSave();
         state.modal.showWeight = !state.modal.showWeight;
+        if (state.modal.showWeight && !state.modal.optionalWeight) {
+          state.modal.optionalWeight = getLastWeightKg().toFixed(1);
+        }
+        if (!state.modal.showWeight) {
+          state.modal.optionalWeight = '';
+        }
         renderModal();
         return;
       }
 
       if (e.target.closest('#btn-save-meal')) {
-        saveCurrentModalMeal();
+        saveCurrentModalMeal(false);
       }
     });
 
     modalSheet.addEventListener('input', (e) => {
       if (!state.modal) return;
+      if (state.modal.kind === 'snap' && state.modal.items && state.modal.items.length) {
+        cancelAutoSave();
+      }
       if (e.target.id === 'modal-note') state.modal.note = e.target.value;
-      if (e.target.id === 'opt-w-kg') state.modal.optionalWeight = e.target.value;
       if (e.target.id === 'opt-w-note') state.modal.weightNote = e.target.value;
 
       if (e.target.dataset.editKcal !== undefined) {
@@ -2014,7 +2303,7 @@
       if (e.target.id === 'modal-weight-form') {
         e.preventDefault();
         const dateVal = document.getElementById('mw-date').value;
-        const kgVal = document.getElementById('mw-kg').value;
+        const kgVal = document.getElementById('mw-w-val').value;
         const noteVal = document.getElementById('mw-note').value;
         const ok = await persistWeight(dateVal, kgVal, noteVal);
         if (ok) {

@@ -1205,3 +1205,391 @@ body::before {
 .toast.error {
   border-color: var(--danger);
 }
+
+/* Hero Half-Screen Calorie Ring + 3 Macro Mini-Rings */
+.hero-rings-card {
+  min-height: 44dvh;
+  padding: 22px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+}
+
+.hero-cal-wrap {
+  position: relative;
+  width: 192px;
+  height: 192px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hero-cal-svg {
+  width: 192px;
+  height: 192px;
+  transform: rotate(-90deg);
+}
+
+.hero-ring-track {
+  fill: none;
+  stroke: var(--surface-2);
+  stroke-width: 14;
+}
+
+.hero-ring-progress {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 14;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.5s ease, stroke 0.25s ease;
+  filter: drop-shadow(0 0 8px rgba(0, 122, 255, 0.35));
+}
+
+.hero-ring-progress.over {
+  stroke: var(--warning);
+  filter: drop-shadow(0 0 8px rgba(255, 149, 0, 0.35));
+}
+
+.hero-cal-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 2px;
+}
+
+.hero-cal-value {
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+
+.hero-cal-target {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.hero-cal-left {
+  margin-top: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.hero-cal-left.over {
+  background: rgba(255, 149, 0, 0.16);
+  color: var(--warning);
+}
+
+.macro-mini-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.macro-mini-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.mini-ring-wrap {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mini-ring-svg {
+  width: 72px;
+  height: 72px;
+  transform: rotate(-90deg);
+}
+
+.mini-ring-track {
+  fill: none;
+  stroke: var(--surface-2);
+  stroke-width: 7;
+}
+
+.mini-ring-progress {
+  fill: none;
+  stroke-width: 7;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.45s ease;
+}
+
+.mini-ring-val {
+  position: absolute;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.mini-ring-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.1;
+}
+
+.mini-ring-target {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.1;
+}
+
+.hero-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Detailed Log Toggle Button */
+.detailed-log-btn {
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: 20px;
+  background: var(--surface);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  backdrop-filter: blur(24px) saturate(185%);
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--glass-specular), var(--shadow);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  transition: transform 0.1s ease;
+}
+
+.detailed-log-btn:active {
+  transform: scale(0.99);
+}
+
+.detailed-log-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.detailed-log-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.detailed-log-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.detailed-log-chevron {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--primary);
+  transition: transform 0.2s ease;
+}
+
+.detailed-log-btn.open .detailed-log-chevron {
+  transform: rotate(180deg);
+}
+
+/* 10s Auto-Save Countdown Strip */
+.auto-save-box {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--primary-soft);
+  border: 1px solid rgba(0, 122, 255, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.auto-save-box.paused {
+  background: var(--surface-2);
+  border-color: var(--border-subtle);
+}
+
+.auto-save-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.auto-save-pause {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.auto-save-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.auto-save-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.9s linear;
+}
+
+/* iOS-Style Scroll-Snap Number Wheel Picker */
+.wheel-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wheel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wheel-nudge {
+  min-width: 52px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.wheel-readout {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.wheel-picker {
+  position: relative;
+  height: 160px;
+  border-radius: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  overflow: hidden;
+  user-select: none;
+}
+
+.wheel-highlight {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 50%;
+  height: 40px;
+  transform: translateY(-50%);
+  border-radius: 11px;
+  background: var(--primary-soft);
+  border: 1px solid rgba(0, 122, 255, 0.25);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.wheel-drum {
+  position: relative;
+  z-index: 2;
+  height: 160px;
+  overflow-y: auto;
+  scroll-snap-type: y mandatory;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 28%, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 28%, #000 72%, transparent 100%);
+}
+
+.wheel-drum::-webkit-scrollbar {
+  display: none;
+}
+
+.wheel-drum.whole {
+  width: 78px;
+}
+
+.wheel-drum.dec {
+  width: 54px;
+}
+
+.wheel-spacer {
+  height: 60px;
+}
+
+.wheel-item {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  scroll-snap-align: center;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.12s ease, transform 0.12s ease;
+}
+
+.wheel-item.active {
+  color: var(--text);
+  font-weight: 800;
+  transform: scale(1.08);
+}
+
+.wheel-dot {
+  position: relative;
+  z-index: 2;
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--text);
+  padding-bottom: 4px;
+}
+
+.wheel-unit {
+  position: relative;
+  z-index: 2;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-left: 4px;
+}
