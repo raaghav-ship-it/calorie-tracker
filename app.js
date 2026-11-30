@@ -1236,13 +1236,34 @@
     });
   }
 
-  function getSallyAudioEl() {
-    const el = document.getElementById('sally-audio-player');
-    if (el) {
-      el.playsInline = true;
-      return el;
+  function ensureAudioCtx() {
+    if (navigator.audioSession) {
+      try { navigator.audioSession.type = 'playback'; } catch (_) {}
     }
-    return sallyRun.audioEl;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!sallyRun.audioCtx) sallyRun.audioCtx = new Ctx();
+    if (sallyRun.audioCtx.state === 'suspended') {
+      sallyRun.audioCtx.resume().catch(() => {});
+    }
+    return sallyRun.audioCtx;
+  }
+
+  async function decodeSallyBuffer(arrayBuffer) {
+    const ctx = ensureAudioCtx();
+    if (!ctx || !arrayBuffer) return null;
+    // Slice copy because decodeAudioData detaches the passed ArrayBuffer
+    const copy = arrayBuffer.slice(0);
+    return new Promise((resolve, reject) => {
+      try {
+        const res = ctx.decodeAudioData(copy, resolve, reject);
+        if (res && typeof res.then === 'function') {
+          res.then(resolve, reject);
+        }
+      } catch (err) {
+        reject(err);
+      }
+    });
   }
 
   async function loadSallyAudioFromDB() {
@@ -1250,15 +1271,16 @@
       const db = await openSallyAudioDB();
       const tx = db.transaction('audio', 'readonly');
       const req = tx.objectStore('audio').get('song');
-      req.onsuccess = () => {
+      req.onsuccess = async () => {
         const rec = req.result;
-        if (rec && rec.blob) {
-          if (sallyRun.audioUrl) URL.revokeObjectURL(sallyRun.audioUrl);
-          sallyRun.audioUrl = URL.createObjectURL(rec.blob);
-          const el = getSallyAudioEl() || new Audio();
-          el.src = sallyRun.audioUrl;
-          el.load();
-          sallyRun.audioEl = el;
+        if (!rec) return;
+        let buf = rec.buffer || null;
+        if (!buf && rec.blob && typeof rec.blob.arrayBuffer === 'function') {
+          buf = await rec.blob.arrayBuffer();
+        }
+        if (buf) {
+          sallyRun.rawAudioBuffer = buf;
+          sallyRun.decodedBuffer = null; // Decode lazily on user gesture if AudioContext not unlocked yet
           state.sallyAudioName = rec.name || 'Bring Sally Up';
           if (state.activeTab === 'trends' && state.trendsSubTab === 'sally') render();
         }
@@ -1268,42 +1290,74 @@
 
   async function saveSallyAudioFile(file) {
     try {
+      showToast(`Loading "${file.name}"...`);
+      const arrayBuffer = await file.arrayBuffer();
+      // Verify iOS Web Audio can decode this file immediately
+      const decoded = await decodeSallyBuffer(arrayBuffer);
+      if (!decoded) throw new Error('Audio format could not be decoded.');
+
+      sallyRun.rawAudioBuffer = arrayBuffer;
+      sallyRun.decodedBuffer = decoded;
+      state.sallyAudioName = file.name;
+
       const db = await openSallyAudioDB();
       const tx = db.transaction('audio', 'readwrite');
-      tx.objectStore('audio').put({ id: 'song', name: file.name, blob: file });
-      if (sallyRun.audioUrl) URL.revokeObjectURL(sallyRun.audioUrl);
-      sallyRun.audioUrl = URL.createObjectURL(file);
-      const el = getSallyAudioEl() || new Audio();
-      el.src = sallyRun.audioUrl;
-      el.load();
-      sallyRun.audioEl = el;
-      state.sallyAudioName = file.name;
+      tx.objectStore('audio').put({ id: 'song', name: file.name, buffer: arrayBuffer });
+
       render();
-      showToast(`Loaded "${file.name}" for offline playback!`);
+      showToast(`Ready! "${file.name}" (${formatMmSs(decoded.duration)}) saved offline.`);
     } catch (err) {
-      showToast('Could not save audio file locally.', true);
+      showToast('Could not decode this audio file. Try an MP3, M4A, or WAV file.', true);
     }
   }
 
   async function clearSallyAudioFromDB() {
+    stopSallyMediaAndTimers();
     try {
       const db = await openSallyAudioDB();
       const tx = db.transaction('audio', 'readwrite');
       tx.objectStore('audio').delete('song');
     } catch (_) {}
-    if (sallyRun.audioEl) {
-      sallyRun.audioEl.pause();
-      sallyRun.audioEl.removeAttribute('src');
-      sallyRun.audioEl.load();
-      sallyRun.audioEl = null;
-    }
-    if (sallyRun.audioUrl) {
-      URL.revokeObjectURL(sallyRun.audioUrl);
-      sallyRun.audioUrl = null;
-    }
+    sallyRun.rawAudioBuffer = null;
+    sallyRun.decodedBuffer = null;
     state.sallyAudioName = '';
     render();
     showToast('Switched to built-in voice + beat cues.');
+  }
+
+  async function toggleTestSallySong() {
+    if (sallyRun.testSource) {
+      stopSallyMediaAndTimers();
+      render();
+      return;
+    }
+    const ctx = ensureAudioCtx();
+    if (!ctx) return;
+    if (!sallyRun.decodedBuffer && sallyRun.rawAudioBuffer) {
+      try {
+        sallyRun.decodedBuffer = await decodeSallyBuffer(sallyRun.rawAudioBuffer);
+      } catch (_) {
+        showToast('Could not decode saved song. Please re-load MP3/M4A.', true);
+        return;
+      }
+    }
+    if (!sallyRun.decodedBuffer) {
+      playTone(660, 180, 0.24);
+      speakCue('Bring Sally up');
+      return;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = sallyRun.decodedBuffer;
+    src.connect(ctx.destination);
+    src.onended = () => {
+      if (sallyRun.testSource === src) {
+        sallyRun.testSource = null;
+        render();
+      }
+    };
+    sallyRun.testSource = src;
+    src.start(0);
+    render();
   }
 
   function speakCue(text) {
@@ -1320,11 +1374,8 @@
 
   function playTone(freq, durationMs, gainVal = 0.22) {
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!sallyRun.audioCtx) sallyRun.audioCtx = new Ctx();
-      const ctx = sallyRun.audioCtx;
-      if (ctx.state === 'suspended') ctx.resume();
+      const ctx = ensureAudioCtx();
+      if (!ctx) return;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
@@ -1351,15 +1402,18 @@
       clearInterval(sallyRun.beatId);
       sallyRun.beatId = null;
     }
+    if (sallyRun.audioSource) {
+      try { sallyRun.audioSource.stop(); } catch (_) {}
+      try { sallyRun.audioSource.disconnect(); } catch (_) {}
+      sallyRun.audioSource = null;
+    }
+    if (sallyRun.testSource) {
+      try { sallyRun.testSource.stop(); } catch (_) {}
+      try { sallyRun.testSource.disconnect(); } catch (_) {}
+      sallyRun.testSource = null;
+    }
     if ('speechSynthesis' in window) {
       try { window.speechSynthesis.cancel(); } catch (_) {}
-    }
-    if (sallyRun.audioEl) {
-      try {
-        sallyRun.audioEl.pause();
-        sallyRun.audioEl.currentTime = 0;
-        sallyRun.audioEl.muted = false;
-      } catch (_) {}
     }
   }
 
@@ -1393,21 +1447,22 @@
   function startSallyChallenge() {
     stopSallyMediaAndTimers();
 
-    // Unlock AudioContext, SpeechSynthesis & HTMLAudio synchronously inside direct tap (iOS Safari requirement)
-    playTone(520, 90, 0.18);
-    if (!sallyRun.audioEl && 'speechSynthesis' in window) {
+    // Unlock Web Audio + Media session + SpeechSynthesis synchronously inside user tap
+    const ctx = ensureAudioCtx();
+    playTone(520, 90, 0.2);
+
+    // Pre-decode saved song during the 5s countdown so it fires instantly at 0s
+    if (!sallyRun.decodedBuffer && sallyRun.rawAudioBuffer) {
+      decodeSallyBuffer(sallyRun.rawAudioBuffer)
+        .then(buf => { sallyRun.decodedBuffer = buf; })
+        .catch(() => {});
+    }
+
+    if (!sallyRun.rawAudioBuffer && 'speechSynthesis' in window) {
       try {
         const unlock = new SpeechSynthesisUtterance('');
         unlock.volume = 0;
         window.speechSynthesis.speak(unlock);
-      } catch (_) {}
-    }
-    if (sallyRun.audioEl) {
-      try {
-        // Keep playing muted during countdown so iOS Safari never blocks unmuting at 0s
-        sallyRun.audioEl.muted = true;
-        sallyRun.audioEl.currentTime = 0;
-        sallyRun.audioEl.play().catch(() => {});
       } catch (_) {}
     }
 
@@ -1422,7 +1477,7 @@
     sallyRun.prepId = setInterval(() => {
       sallyRun.prepLeft -= 1;
       if (sallyRun.prepLeft > 0) {
-        playTone(520, 90, 0.18);
+        playTone(520, 90, 0.2);
         updateSallyTimerDom();
       } else {
         clearInterval(sallyRun.prepId);
@@ -1433,6 +1488,7 @@
   }
 
   function beginSallySongAndTimer() {
+    const ctx = ensureAudioCtx();
     playTone(880, 180, 0.24);
     sallyRun.phase = 'running';
     sallyRun.startedAt = performance.now();
@@ -1440,17 +1496,19 @@
     sallyRun.lastCueIdx = -1;
     sallyRun.currentCue = 'UP';
 
-    if (sallyRun.audioEl && sallyRun.audioUrl) {
+    let playingRealSong = false;
+    if (ctx && sallyRun.decodedBuffer) {
       try {
-        sallyRun.audioEl.currentTime = 0;
-        sallyRun.audioEl.muted = false;
-        if (sallyRun.audioEl.paused) {
-          sallyRun.audioEl.play().catch(() => {
-            showToast('Tap Load Song or unmute iPhone if audio was blocked.', true);
-          });
-        }
+        const src = ctx.createBufferSource();
+        src.buffer = sallyRun.decodedBuffer;
+        src.connect(ctx.destination);
+        sallyRun.audioSource = src;
+        src.start(0);
+        playingRealSong = true;
       } catch (_) {}
-    } else {
+    }
+
+    if (!playingRealSong) {
       // Built-in default mode: spoken cues + steady rhythmic pulse (~100 BPM)
       speakCue('Go! Hold up');
       let beatCount = 0;
@@ -1466,19 +1524,16 @@
 
     sallyRun.timerId = setInterval(() => {
       if (sallyRun.phase !== 'running') return;
-      const elapsed = sallyRun.audioEl && sallyRun.audioUrl && !sallyRun.audioEl.paused && sallyRun.audioEl.currentTime > 0
-        ? sallyRun.audioEl.currentTime
-        : (performance.now() - sallyRun.startedAt) / 1000;
-
+      const elapsed = (performance.now() - sallyRun.startedAt) / 1000;
       sallyRun.elapsedSec = elapsed;
 
-      // Sync visual UP/DOWN cue (and speak + chime if no MP3 song is loaded)
+      // Sync visual UP/DOWN cue (and speak + chime if no MP3 song is playing)
       for (let i = sallyRun.lastCueIdx + 1; i < SALLY_CUES.length; i++) {
         if (elapsed >= SALLY_CUES[i][0]) {
           sallyRun.lastCueIdx = i;
           const cue = SALLY_CUES[i][1];
           sallyRun.currentCue = cue;
-          if (!sallyRun.audioEl || !sallyRun.audioUrl) {
+          if (!playingRealSong) {
             if (cue === 'UP') {
               playTone(760, 140, 0.22);
               speakCue('Bring Sally up');
@@ -1762,6 +1817,11 @@
             </div>
           </div>
           <div style="display:flex; gap:6px; shrink:0;">
+            ${state.sallyAudioName ? `
+              <button type="button" id="btn-sally-test-audio" class="btn btn-secondary btn-sm" ${!isIdle ? 'disabled' : ''}>
+                ${sallyRun.testSource ? '■ Stop' : '▶ Test'}
+              </button>
+            ` : ''}
             <button type="button" id="btn-sally-pick-audio" class="btn btn-secondary btn-sm" ${!isIdle ? 'disabled' : ''}>
               ${state.sallyAudioName ? 'Change' : 'Load Song'}
             </button>
@@ -2771,6 +2831,11 @@
 
       if (e.target.closest('#btn-sally-stop')) {
         finishSallyChallenge(false);
+        return;
+      }
+
+      if (e.target.closest('#btn-sally-test-audio')) {
+        toggleTestSallySong();
         return;
       }
 
