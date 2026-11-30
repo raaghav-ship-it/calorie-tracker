@@ -1593,3 +1593,163 @@ body::before {
   color: var(--muted);
   margin-left: 4px;
 }
+
+/* Segmented Subtab Switcher (Trends & Weight vs Bring Sally Up) */
+.subtab-bar {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 16px;
+  background: var(--surface);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  backdrop-filter: blur(22px) saturate(185%);
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--glass-specular), var(--shadow);
+}
+
+.subtab-btn {
+  min-height: 38px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.subtab-btn.active {
+  background: var(--primary);
+  color: var(--primary-fg);
+  box-shadow: 0 3px 10px rgba(0, 122, 255, 0.25);
+}
+
+/* Bring Sally Up Challenge Timer Card */
+.sally-hero {
+  padding: 20px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.sally-ring-wrap {
+  position: relative;
+  width: 204px;
+  height: 204px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sally-ring-svg {
+  width: 204px;
+  height: 204px;
+  transform: rotate(-90deg);
+}
+
+.sally-ring-progress {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 14;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.18s linear, stroke 0.2s ease;
+}
+
+.sally-ring-progress.countdown {
+  stroke: var(--warning);
+}
+
+.sally-ring-progress.done {
+  stroke: var(--accent-weight);
+}
+
+.sally-ring-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 4px;
+}
+
+.sally-time-big {
+  font-size: 38px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.sally-cue-pill {
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.sally-cue-pill.up {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.sally-cue-pill.down {
+  background: rgba(255, 149, 0, 0.18);
+  color: var(--warning);
+}
+
+.sally-cue-pill.prep {
+  background: rgba(255, 149, 0, 0.18);
+  color: var(--warning);
+}
+
+.sally-big-btn {
+  width: 100%;
+  min-height: 54px;
+  border-radius: 16px;
+  border: none;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: transform 0.08s ease, opacity 0.15s ease;
+}
+
+.sally-big-btn:active {
+  transform: scale(0.98);
+}
+
+.sally-big-btn.start {
+  background: var(--primary);
+  color: var(--primary-fg);
+  box-shadow: 0 6px 20px rgba(0, 122, 255, 0.34);
+}
+
+.sally-big-btn.stop {
+  background: var(--danger);
+  color: #ffffff;
+  box-shadow: 0 6px 20px rgba(255, 59, 48, 0.36);
+}
+
+.sally-audio-bar {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

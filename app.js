@@ -201,10 +201,19 @@
       { date: shiftDateIso(today, -2), weightKg: 74.6, note: 'Morning fasted' }
     ];
 
+    const sallyLogs = [
+      { id: 'demo_s1', date: shiftDateIso(today, -12), time: '07:45', exercise: 'Push-ups', durationSec: 52, durationFmt: '00:52', completed: false },
+      { id: 'demo_s2', date: shiftDateIso(today, -9), time: '18:10', exercise: 'Push-ups', durationSec: 68, durationFmt: '01:08', completed: false },
+      { id: 'demo_s3', date: shiftDateIso(today, -6), time: '08:05', exercise: 'Push-ups', durationSec: 84, durationFmt: '01:24', completed: false },
+      { id: 'demo_s4', date: shiftDateIso(today, -3), time: '19:20', exercise: 'Push-ups', durationSec: 103, durationFmt: '01:43', completed: false },
+      { id: 'demo_s5', date: shiftDateIso(today, -1), time: '07:55', exercise: 'Push-ups', durationSec: 121, durationFmt: '02:01', completed: false }
+    ];
+
     return {
       targets: { calories: 2000, protein: 130, carbs: 220, fat: 65, goalWeight: 72, fiber: 30 },
       mealsByDate,
-      weights
+      weights,
+      sallyLogs
     };
   }
 
@@ -366,12 +375,18 @@
   const state = {
     cfg: loadConfig(),
     activeTab: 'today',
+    trendsSubTab: 'weight',
     selectedDate: localTodayIso(),
     showDetailedLog: false,
     targets: { calories: 2000, protein: 130, carbs: 220, fat: 65, goalWeight: 72, fiber: 30 },
     meals: [],
     dailySeries: [],
     weights: [],
+    sallyLogs: [],
+    sallyExercise: 'Push-ups',
+    sallyPrepSec: 5,
+    sallyAudioName: '',
+    selectedSallyIdx: null,
     weightRangeDays: 30,
     calRangeDays: 14,
     selectedWeightIdx: null,
@@ -662,6 +677,7 @@
       state.meals = (store.mealsByDate[state.selectedDate] || []).slice();
       state.dailySeries = computeDemoDailySeries(store);
       state.weights = (store.weights || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+      state.sallyLogs = (store.sallyLogs || []).slice();
       render();
       return;
     }
@@ -679,6 +695,7 @@
       state.meals = data.meals || [];
       state.dailySeries = data.dailySeries || [];
       state.weights = (data.weights || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+      state.sallyLogs = data.sallyLogs || [];
     } catch (err) {
       showToast(err.message || 'Failed to sync with Google Sheet.', true);
     } finally {
@@ -1163,7 +1180,601 @@
     `;
   }
 
+  // --------------------------------------------------------------------------
+  // BRING SALLY UP ENGINE (Audio IndexedDB + 5s Countdown + Live Timer + Sheet)
+  // --------------------------------------------------------------------------
+  const SALLY_FULL_SEC = 205; // 3:25 full song ("Flower" by Moby)
+  const SALLY_CUES = [
+    [4, 'DOWN'], [8, 'UP'], [12, 'DOWN'], [15, 'UP'], [19, 'DOWN'], [23, 'UP'], [27, 'DOWN'],
+    [34, 'UP'], [38, 'DOWN'], [42, 'UP'], [46, 'DOWN'], [50, 'UP'], [53, 'DOWN'], [57, 'UP'],
+    [61, 'DOWN'], [65, 'UP'], [69, 'DOWN'], [76, 'UP'], [80, 'DOWN'], [84, 'UP'], [88, 'DOWN'],
+    [91, 'UP'], [95, 'DOWN'], [99, 'UP'], [103, 'DOWN'], [107, 'UP'], [111, 'DOWN'], [118, 'UP'],
+    [122, 'DOWN'], [126, 'UP'], [130, 'DOWN'], [134, 'UP'], [137, 'DOWN'], [141, 'UP'], [145, 'DOWN'],
+    [153, 'UP'], [157, 'DOWN'], [160, 'UP'], [164, 'DOWN'], [168, 'UP'], [172, 'DOWN'], [176, 'UP'],
+    [180, 'DOWN'], [183, 'UP'], [187, 'DOWN'], [191, 'UP'], [195, 'DOWN'], [199, 'UP'], [205, 'DONE']
+  ];
+
+  const sallyRun = {
+    phase: 'idle', // 'idle' | 'countdown' | 'running'
+    prepLeft: 5,
+    elapsedSec: 0,
+    startedAt: 0,
+    prepId: null,
+    timerId: null,
+    lastCueIdx: -1,
+    currentCue: 'READY',
+    audioUrl: null,
+    audioEl: null,
+    audioCtx: null
+  };
+
+  function formatMmSs(totalSec) {
+    const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${pad2(m)}:${pad2(rem)}`;
+  }
+
+  function formatMmSsDec(totalSec) {
+    const clamped = Math.max(0, Number(totalSec) || 0);
+    const m = Math.floor(clamped / 60);
+    const rem = Math.floor(clamped % 60);
+    const tenth = Math.floor((clamped - Math.floor(clamped)) * 10);
+    return `${pad2(m)}:${pad2(rem)}.${tenth}`;
+  }
+
+  function openSallyAudioDB() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
+      const req = indexedDB.open('SnapCalAudioDB', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('audio')) db.createObjectStore('audio', { keyPath: 'id' });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function loadSallyAudioFromDB() {
+    try {
+      const db = await openSallyAudioDB();
+      const tx = db.transaction('audio', 'readonly');
+      const req = tx.objectStore('audio').get('song');
+      req.onsuccess = () => {
+        const rec = req.result;
+        if (rec && rec.blob) {
+          if (sallyRun.audioUrl) URL.revokeObjectURL(sallyRun.audioUrl);
+          sallyRun.audioUrl = URL.createObjectURL(rec.blob);
+          sallyRun.audioEl = new Audio(sallyRun.audioUrl);
+          sallyRun.audioEl.preload = 'auto';
+          state.sallyAudioName = rec.name || 'Bring Sally Up';
+          if (state.activeTab === 'trends' && state.trendsSubTab === 'sally') render();
+        }
+      };
+    } catch (_) {}
+  }
+
+  async function saveSallyAudioFile(file) {
+    try {
+      const db = await openSallyAudioDB();
+      const tx = db.transaction('audio', 'readwrite');
+      tx.objectStore('audio').put({ id: 'song', name: file.name, blob: file });
+      if (sallyRun.audioUrl) URL.revokeObjectURL(sallyRun.audioUrl);
+      sallyRun.audioUrl = URL.createObjectURL(file);
+      sallyRun.audioEl = new Audio(sallyRun.audioUrl);
+      sallyRun.audioEl.preload = 'auto';
+      state.sallyAudioName = file.name;
+      render();
+      showToast(`Loaded "${file.name}" for offline playback!`);
+    } catch (err) {
+      showToast('Could not save audio file locally.', true);
+    }
+  }
+
+  async function clearSallyAudioFromDB() {
+    try {
+      const db = await openSallyAudioDB();
+      const tx = db.transaction('audio', 'readwrite');
+      tx.objectStore('audio').delete('song');
+    } catch (_) {}
+    if (sallyRun.audioEl) {
+      sallyRun.audioEl.pause();
+      sallyRun.audioEl = null;
+    }
+    if (sallyRun.audioUrl) {
+      URL.revokeObjectURL(sallyRun.audioUrl);
+      sallyRun.audioUrl = null;
+    }
+    state.sallyAudioName = '';
+    render();
+    showToast('Switched to built-in UP/DOWN audio cues.');
+  }
+
+  function playTone(freq, durationMs, gainVal = 0.18) {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!sallyRun.audioCtx) sallyRun.audioCtx = new Ctx();
+      const ctx = sallyRun.audioCtx;
+      if (ctx.state === 'suspended') ctx.resume();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime);
+      gain.gain.setValueAtTime(gainVal, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + durationMs / 1000);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + durationMs / 1000);
+    } catch (_) {}
+  }
+
+  function stopSallyMediaAndTimers() {
+    if (sallyRun.prepId) {
+      clearInterval(sallyRun.prepId);
+      sallyRun.prepId = null;
+    }
+    if (sallyRun.timerId) {
+      clearInterval(sallyRun.timerId);
+      sallyRun.timerId = null;
+    }
+    if (sallyRun.audioEl) {
+      try {
+        sallyRun.audioEl.pause();
+        sallyRun.audioEl.currentTime = 0;
+      } catch (_) {}
+    }
+  }
+
+  function updateSallyTimerDom() {
+    const timeEl = document.getElementById('sally-time-display');
+    const cueEl = document.getElementById('sally-cue-display');
+    const ringEl = document.getElementById('sally-ring-progress');
+    if (!timeEl || !cueEl || !ringEl) return;
+
+    const r = 84;
+    const circ = 2 * Math.PI * r;
+
+    if (sallyRun.phase === 'countdown') {
+      timeEl.textContent = String(sallyRun.prepLeft);
+      cueEl.textContent = 'GET IN POSITION';
+      cueEl.className = 'sally-cue-pill prep';
+      ringEl.className = 'sally-ring-progress countdown';
+      const ratio = sallyRun.prepLeft / (state.sallyPrepSec || 5);
+      ringEl.style.strokeDashoffset = (circ * (1 - ratio)).toFixed(1);
+    } else if (sallyRun.phase === 'running') {
+      timeEl.textContent = formatMmSsDec(sallyRun.elapsedSec);
+      const cue = sallyRun.currentCue;
+      cueEl.textContent = cue === 'UP' ? 'SALLY UP ▲' : cue === 'DOWN' ? 'SALLY DOWN ▼' : 'HOLD READY';
+      cueEl.className = 'sally-cue-pill ' + (cue === 'UP' ? 'up' : cue === 'DOWN' ? 'down' : '');
+      ringEl.className = 'sally-ring-progress' + (sallyRun.elapsedSec >= SALLY_FULL_SEC ? ' done' : '');
+      const ratio = Math.min(1, sallyRun.elapsedSec / SALLY_FULL_SEC);
+      ringEl.style.strokeDashoffset = (circ * (1 - ratio)).toFixed(1);
+    }
+  }
+
+  function startSallyChallenge() {
+    stopSallyMediaAndTimers();
+
+    // Unlock AudioContext & HTMLAudio inside direct user tap (required on iOS Safari)
+    playTone(520, 90, 0.14);
+    if (sallyRun.audioEl) {
+      try {
+        sallyRun.audioEl.muted = true;
+        sallyRun.audioEl.currentTime = 0;
+        const p = sallyRun.audioEl.play();
+        if (p && p.then) {
+          p.then(() => {
+            sallyRun.audioEl.pause();
+            sallyRun.audioEl.currentTime = 0;
+            sallyRun.audioEl.muted = false;
+          }).catch(() => { sallyRun.audioEl.muted = false; });
+        }
+      } catch (_) {}
+    }
+
+    sallyRun.phase = 'countdown';
+    sallyRun.prepLeft = state.sallyPrepSec || 5;
+    sallyRun.elapsedSec = 0;
+    sallyRun.lastCueIdx = -1;
+    sallyRun.currentCue = 'PREP';
+    render();
+    updateSallyTimerDom();
+
+    sallyRun.prepId = setInterval(() => {
+      sallyRun.prepLeft -= 1;
+      if (sallyRun.prepLeft > 0) {
+        playTone(520, 90, 0.14);
+        updateSallyTimerDom();
+      } else {
+        clearInterval(sallyRun.prepId);
+        sallyRun.prepId = null;
+        beginSallySongAndTimer();
+      }
+    }, 1000);
+  }
+
+  function beginSallySongAndTimer() {
+    playTone(880, 180, 0.22);
+    sallyRun.phase = 'running';
+    sallyRun.startedAt = performance.now();
+    sallyRun.elapsedSec = 0;
+    sallyRun.lastCueIdx = -1;
+    sallyRun.currentCue = 'UP';
+
+    if (sallyRun.audioEl) {
+      try {
+        sallyRun.audioEl.muted = false;
+        sallyRun.audioEl.currentTime = 0;
+        sallyRun.audioEl.play().catch(() => {});
+      } catch (_) {}
+    }
+
+    render();
+    updateSallyTimerDom();
+
+    sallyRun.timerId = setInterval(() => {
+      if (sallyRun.phase !== 'running') return;
+      const elapsed = sallyRun.audioEl && !sallyRun.audioEl.paused && sallyRun.audioEl.currentTime > 0
+        ? sallyRun.audioEl.currentTime
+        : (performance.now() - sallyRun.startedAt) / 1000;
+
+      sallyRun.elapsedSec = elapsed;
+
+      // Sync visual UP/DOWN cue (and play cue tones if no MP3 song is loaded)
+      for (let i = sallyRun.lastCueIdx + 1; i < SALLY_CUES.length; i++) {
+        if (elapsed >= SALLY_CUES[i][0]) {
+          sallyRun.lastCueIdx = i;
+          const cue = SALLY_CUES[i][1];
+          sallyRun.currentCue = cue;
+          if (!sallyRun.audioEl) {
+            if (cue === 'UP') playTone(740, 140, 0.18);
+            else if (cue === 'DOWN') playTone(360, 160, 0.18);
+          }
+        } else {
+          break;
+        }
+      }
+
+      updateSallyTimerDom();
+
+      if (elapsed >= SALLY_FULL_SEC) {
+        finishSallyChallenge(true);
+      }
+    }, 100);
+  }
+
+  function cancelSallyChallenge() {
+    stopSallyMediaAndTimers();
+    sallyRun.phase = 'idle';
+    sallyRun.elapsedSec = 0;
+    render();
+  }
+
+  async function finishSallyChallenge(completedSong = false) {
+    const durationSec = round1(Math.min(SALLY_FULL_SEC, Math.max(0.5, sallyRun.elapsedSec)));
+    stopSallyMediaAndTimers();
+    sallyRun.phase = 'idle';
+    sallyRun.elapsedSec = 0;
+
+    if (durationSec < 2) {
+      render();
+      showToast('Stopped under 2s — attempt not logged.');
+      return;
+    }
+
+    const durationFmt = formatMmSs(durationSec);
+    const prevBest = state.sallyLogs.reduce((max, x) => Math.max(max, Number(x.durationSec) || 0), 0);
+    const isPb = durationSec > prevBest;
+
+    await persistSallyLog({
+      date: localTodayIso(),
+      time: currentHm(),
+      exercise: state.sallyExercise || 'Push-ups',
+      durationSec,
+      durationFmt,
+      completed: completedSong || durationSec >= SALLY_FULL_SEC
+    });
+
+    if (completedSong) {
+      showToast(`🏆 Full song completed (${durationFmt})!`);
+    } else if (isPb && prevBest > 0) {
+      showToast(`🔥 New Personal Best: ${durationFmt}! Logged.`);
+    } else {
+      showToast(`Logged Bring Sally Up: ${durationFmt} (${state.sallyExercise}).`);
+    }
+  }
+
+  async function persistSallyLog(entry) {
+    if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
+      const store = loadDemoStore();
+      if (!store.sallyLogs) store.sallyLogs = [];
+      store.sallyLogs.push({ id: 'demo_s_' + Date.now(), ...entry });
+      saveDemoStore(store);
+      state.sallyLogs = store.sallyLogs.slice();
+      render();
+      return;
+    }
+
+    try {
+      const res = await apiPost('logSally', entry);
+      state.sallyLogs = res.sallyLogs || state.sallyLogs;
+      render();
+    } catch (err) {
+      showToast(err.message || 'Failed to log Sally attempt.', true);
+      render();
+    }
+  }
+
+  async function removeSallyLog(id) {
+    if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
+      const store = loadDemoStore();
+      store.sallyLogs = (store.sallyLogs || []).filter(x => x.id !== id);
+      saveDemoStore(store);
+      state.sallyLogs = store.sallyLogs.slice();
+      render();
+      showToast('Attempt deleted.');
+      return;
+    }
+
+    try {
+      const res = await apiPost('deleteSally', { id });
+      state.sallyLogs = res.sallyLogs || [];
+      render();
+      showToast('Removed attempt from Sheet.');
+    } catch (err) {
+      showToast(err.message || 'Failed to delete attempt.', true);
+    }
+  }
+
+  function renderSallySvgChart(logs) {
+    if (!logs.length) {
+      return `<div class="slot-empty">Complete your first attempt above to see your progress curve here.</div>`;
+    }
+
+    const W = 360;
+    const H = 190;
+    const padL = 42;
+    const padR = 14;
+    const padT = 18;
+    const padB = 28;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const maxSec = Math.max(SALLY_FULL_SEC, ...logs.map(l => Number(l.durationSec) || 0));
+    const xAt = (idx) => logs.length === 1 ? padL + plotW / 2 : padL + (idx / (logs.length - 1)) * plotW;
+    const yAt = (v) => padT + ((maxSec - v) / maxSec) * plotH;
+
+    const coords = logs.map((l, i) => ({ x: xAt(i), y: yAt(Number(l.durationSec) || 0), l, i }));
+    const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+    const areaPath = coords.length > 1
+      ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+      : '';
+
+    const ticks = [0, 60, 120, 180, SALLY_FULL_SEC];
+    const gridHtml = ticks.map(v => {
+      const y = yAt(v).toFixed(1);
+      return `
+        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)" stroke-dasharray="3 3" stroke-width="1"/>
+        <text x="${padL - 6}" y="${Number(y) + 4}" text-anchor="end" fill="var(--muted)" font-size="11">${formatMmSs(v)}</text>
+      `;
+    }).join('');
+
+    const goalY = yAt(SALLY_FULL_SEC).toFixed(1);
+    const goalLine = `
+      <line x1="${padL}" y1="${goalY}" x2="${W - padR}" y2="${goalY}" stroke="var(--accent-weight)" stroke-dasharray="5 4" stroke-width="1.5"/>
+      <text x="${W - padR}" y="${Number(goalY) - 5}" text-anchor="end" fill="var(--accent-weight)" font-size="11" font-weight="600">Full Song 03:25</text>
+    `;
+
+    const activeIdx = state.selectedSallyIdx !== null && state.selectedSallyIdx < logs.length
+      ? state.selectedSallyIdx
+      : logs.length - 1;
+
+    const dotsHtml = coords.map((c, i) => {
+      const active = i === activeIdx;
+      return `
+        <g data-s-idx="${i}" style="cursor:pointer;">
+          <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="12" fill="transparent"/>
+          <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${active ? 5.5 : 3.8}"
+            fill="${active ? 'var(--text)' : 'var(--primary)'}" stroke="var(--primary)" stroke-width="2"/>
+        </g>
+      `;
+    }).join('');
+
+    const xLabels = coords.length === 1
+      ? `<text x="${coords[0].x.toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--muted)" font-size="11">${formatShortDate(coords[0].l.date)}</text>`
+      : `
+        <text x="${coords[0].x.toFixed(1)}" y="${H - 6}" text-anchor="start" fill="var(--muted)" font-size="11">${formatShortDate(coords[0].l.date)}</text>
+        <text x="${coords[coords.length - 1].x.toFixed(1)}" y="${H - 6}" text-anchor="end" fill="var(--muted)" font-size="11">${formatShortDate(coords[coords.length - 1].l.date)}</text>
+      `;
+
+    const sel = logs[activeIdx];
+
+    return `
+      <svg class="chart-svg" viewBox="0 0 ${W} ${H}">
+        <defs>
+          <linearGradient id="sallyGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#007AFF" stop-opacity="0.30"/>
+            <stop offset="100%" stop-color="#5856D6" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        ${gridHtml}
+        ${goalLine}
+        ${areaPath ? `<path d="${areaPath}" fill="url(#sallyGrad)"/>` : ''}
+        ${coords.length > 1 ? `<path d="${linePath}" fill="none" stroke="var(--primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
+        ${dotsHtml}
+        ${xLabels}
+      </svg>
+      <div class="chart-readout">
+        <span class="tabular"><strong>${esc(sel.date)} · ${esc(sel.time)}</strong></span>
+        <span class="tabular"><strong>${esc(sel.durationFmt || formatMmSs(sel.durationSec))}</strong> · ${esc(sel.exercise)}</span>
+      </div>
+    `;
+  }
+
+  function renderSallySubTab() {
+    const logs = state.sallyLogs.slice();
+    const todayIso = localTodayIso();
+    const todayCount = logs.filter(l => l.date === todayIso).length;
+    const bestSec = logs.reduce((m, l) => Math.max(m, Number(l.durationSec) || 0), 0);
+    const bestPct = Math.min(100, Math.round((bestSec / SALLY_FULL_SEC) * 100));
+
+    const r = 84;
+    const circ = 2 * Math.PI * r;
+    const isRunning = sallyRun.phase === 'running';
+    const isCountdown = sallyRun.phase === 'countdown';
+    const isIdle = sallyRun.phase === 'idle';
+
+    const ringOffset = isIdle ? circ : (isCountdown ? 0 : circ * (1 - Math.min(1, sallyRun.elapsedSec / SALLY_FULL_SEC)));
+
+    const recentRows = logs.slice().reverse().slice(0, 15).map(l => `
+      <div class="swipe-row" data-swipe-kind="sally" data-swipe-id="${esc(l.id)}">
+        <div class="swipe-actions">
+          <button class="swipe-delete-btn" data-del-sally="${esc(l.id)}" type="button">
+            ${trashIconSvg()}
+            <span>Delete</span>
+          </button>
+        </div>
+        <div class="swipe-content weight-row">
+          <div>
+            <strong class="tabular">${esc(l.durationFmt || formatMmSs(l.durationSec))}</strong>
+            <span style="color: var(--muted); font-size: 12px; margin-left: 8px;">${esc(l.exercise)}</span>
+            <div style="color: var(--muted); font-size: 12px;">${esc(l.date)} · ${esc(l.time)}${l.completed ? ' · 🏆 Completed' : ''}</div>
+          </div>
+          <span class="fiber-pill tabular">${Math.min(100, Math.round(((Number(l.durationSec) || 0) / SALLY_FULL_SEC) * 100))}%</span>
+        </div>
+      </div>
+    `).join('');
+
+    return `
+      <!-- Bring Sally Up Challenge Hero Card -->
+      <section class="card sally-hero">
+        <div class="section-header" style="width:100%;">
+          <div class="chip-group">
+            ${['Push-ups', 'Squats', 'Plank'].map(ex => `
+              <button type="button" class="chip-btn ${state.sallyExercise === ex ? 'active' : ''}" data-sally-ex="${ex}" ${!isIdle ? 'disabled' : ''}>${ex}</button>
+            `).join('')}
+          </div>
+          <div class="chip-group">
+            ${[3, 5, 10].map(sec => `
+              <button type="button" class="chip-btn ${state.sallyPrepSec === sec ? 'active' : ''}" data-sally-prep="${sec}" ${!isIdle ? 'disabled' : ''}>${sec}s</button>
+            `).join('')}
+          </div>
+        </div>
+
+        <!-- Timer Progress Ring -->
+        <div class="sally-ring-wrap">
+          <svg class="sally-ring-svg" viewBox="0 0 204 204">
+            <circle class="hero-ring-track" cx="102" cy="102" r="${r}" />
+            <circle id="sally-ring-progress" class="sally-ring-progress ${isCountdown ? 'countdown' : ''}" cx="102" cy="102" r="${r}"
+              stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${ringOffset.toFixed(1)}" />
+          </svg>
+          <div class="sally-ring-center">
+            <span id="sally-time-display" class="sally-time-big tabular">
+              ${isIdle ? '00:00' : (isCountdown ? String(sallyRun.prepLeft) : formatMmSsDec(sallyRun.elapsedSec))}
+            </span>
+            <span id="sally-cue-display" class="sally-cue-pill ${isCountdown ? 'prep' : ''}">
+              ${isIdle ? `READY · ${state.sallyPrepSec}S PREP` : (isCountdown ? 'GET IN POSITION' : 'SALLY UP ▲')}
+            </span>
+            <span style="font-size:12px; color:var(--muted);" class="tabular">Target 03:25</span>
+          </div>
+        </div>
+
+        <!-- Big Start / Stop Action Button -->
+        ${isIdle ? `
+          <button type="button" id="btn-sally-start" class="sally-big-btn start">
+            ▶ START (${state.sallyPrepSec}s Countdown)
+          </button>
+        ` : (isCountdown ? `
+          <button type="button" id="btn-sally-cancel" class="sally-big-btn stop">
+            ✕ Cancel Countdown
+          </button>
+        ` : `
+          <button type="button" id="btn-sally-stop" class="sally-big-btn stop">
+            ■ STOP &amp; LOG TIME
+          </button>
+        `)}
+
+        <!-- Audio Source Bar -->
+        <div class="sally-audio-bar">
+          <div style="min-width:0; flex:1;">
+            <div style="font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+              ${state.sallyAudioName ? `🎵 ${esc(state.sallyAudioName)}` : '🔔 Built-in UP/DOWN Cue Beeps'}
+            </div>
+            <div style="font-size:12px; color:var(--muted);">
+              ${state.sallyAudioName ? 'Saved offline on device' : 'Load Moby — Flower MP3/M4A once for real song'}
+            </div>
+          </div>
+          <div style="display:flex; gap:6px; shrink:0;">
+            <button type="button" id="btn-sally-pick-audio" class="btn btn-secondary btn-sm" ${!isIdle ? 'disabled' : ''}>
+              ${state.sallyAudioName ? 'Change' : 'Load Song'}
+            </button>
+            ${state.sallyAudioName ? `
+              <button type="button" id="btn-sally-clear-audio" class="btn btn-secondary btn-sm" ${!isIdle ? 'disabled' : ''}>×</button>
+            ` : ''}
+          </div>
+        </div>
+      </section>
+
+      <!-- KPI Strip -->
+      <div class="kpi-row">
+        <div class="kpi-box">
+          <span class="kpi-label">Personal Best</span>
+          <span class="kpi-val tabular" style="color:var(--primary);">${bestSec ? formatMmSs(bestSec) : '—'}</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Today</span>
+          <span class="kpi-val tabular">${todayCount} ${todayCount === 1 ? 'try' : 'tries'}</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Song Done</span>
+          <span class="kpi-val tabular" style="color:var(--accent-weight);">${bestPct}%</span>
+        </div>
+      </div>
+
+      <!-- Recent Attempts -->
+      ${logs.length ? `
+        <section class="card">
+          <div class="section-header">
+            <h3 style="margin:0; font-size:15px;">Recent Attempts</h3>
+            <span style="font-size:12px; color:var(--muted);">Swipe left to delete</span>
+          </div>
+          <div class="weight-list">${recentRows}</div>
+        </section>
+      ` : ''}
+
+      <!-- Progress Chart at the End of Page -->
+      <section class="card">
+        <div class="section-header">
+          <div>
+            <h3 style="margin:0; font-size:15px;">Bring Sally Up Progress</h3>
+            <span style="font-size:12px; color:var(--muted);">${logs.length} total attempt${logs.length === 1 ? '' : 's'}</span>
+          </div>
+          <span class="fiber-pill tabular">Goal 03:25</span>
+        </div>
+        ${renderSallySvgChart(logs)}
+      </section>
+    `;
+  }
+
   function renderTrendsTab() {
+    const subTabBar = `
+      <div class="subtab-bar" role="tablist">
+        <button type="button" class="subtab-btn ${state.trendsSubTab === 'weight' ? 'active' : ''}" data-trends-sub="weight">
+          Weight &amp; Calories
+        </button>
+        <button type="button" class="subtab-btn ${state.trendsSubTab === 'sally' ? 'active' : ''}" data-trends-sub="sally">
+          Bring Sally Up
+        </button>
+      </div>
+    `;
+
+    if (state.trendsSubTab === 'sally') {
+      return subTabBar + renderSallySubTab();
+    }
+
     const today = localTodayIso();
     const sortedWeights = state.weights.slice().sort((a, b) => a.date.localeCompare(b.date));
     const cutoff = state.weightRangeDays === 'all'
@@ -1206,7 +1817,7 @@
       </div>
     `).join('');
 
-    return `
+    return subTabBar + `
       <!-- Optional Weight Logger Card -->
       <section class="card" style="display:flex; flex-direction:column; gap:12px;">
         <div class="section-header">
@@ -1889,6 +2500,7 @@
         setTimeout(() => {
           if (kind === 'meal') removeMeal(id);
           else if (kind === 'weight') removeWeight(id);
+          else if (kind === 'sally') removeSallyLog(id);
         }, 180);
       } else if (cur.offset <= -44) {
         cur.row.classList.add('open', 'swiping');
@@ -1913,6 +2525,7 @@
     // Bottom nav
     document.querySelectorAll('.nav-btn').forEach(btn => {
       btn.addEventListener('click', () => {
+        if (sallyRun.phase !== 'idle') cancelSallyChallenge();
         state.activeTab = btn.dataset.tab;
         render();
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1959,6 +2572,15 @@
 
     camInput.addEventListener('change', handleFileSelect);
     galInput.addEventListener('change', handleFileSelect);
+
+    const sallyAudioInput = document.getElementById('sally-audio-input');
+    if (sallyAudioInput) {
+      sallyAudioInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (file) saveSallyAudioFile(file);
+      });
+    }
 
     const triggerTextMeal = () => {
       const input = document.getElementById('composer-text');
@@ -2058,6 +2680,67 @@
       const delW = e.target.closest('[data-del-weight]');
       if (delW) {
         removeWeight(delW.dataset.delWeight);
+        return;
+      }
+
+      const subBtn = e.target.closest('[data-trends-sub]');
+      if (subBtn) {
+        if (sallyRun.phase !== 'idle') cancelSallyChallenge();
+        state.trendsSubTab = subBtn.dataset.trendsSub;
+        render();
+        return;
+      }
+
+      const sallyEx = e.target.closest('[data-sally-ex]');
+      if (sallyEx && sallyRun.phase === 'idle') {
+        state.sallyExercise = sallyEx.dataset.sallyEx;
+        render();
+        return;
+      }
+
+      const sallyPrep = e.target.closest('[data-sally-prep]');
+      if (sallyPrep && sallyRun.phase === 'idle') {
+        state.sallyPrepSec = Number(sallyPrep.dataset.sallyPrep) || 5;
+        render();
+        return;
+      }
+
+      if (e.target.closest('#btn-sally-start')) {
+        startSallyChallenge();
+        return;
+      }
+
+      if (e.target.closest('#btn-sally-cancel')) {
+        cancelSallyChallenge();
+        return;
+      }
+
+      if (e.target.closest('#btn-sally-stop')) {
+        finishSallyChallenge(false);
+        return;
+      }
+
+      if (e.target.closest('#btn-sally-pick-audio')) {
+        const inp = document.getElementById('sally-audio-input');
+        if (inp) inp.click();
+        return;
+      }
+
+      if (e.target.closest('#btn-sally-clear-audio')) {
+        clearSallyAudioFromDB();
+        return;
+      }
+
+      const sDot = e.target.closest('[data-s-idx]');
+      if (sDot) {
+        state.selectedSallyIdx = Number(sDot.dataset.sIdx);
+        render();
+        return;
+      }
+
+      const delS = e.target.closest('[data-del-sally]');
+      if (delS) {
+        removeSallyLog(delS.dataset.delSally);
         return;
       }
 
@@ -2319,6 +3002,7 @@
   // --------------------------------------------------------------------------
   applyTheme(state.cfg.theme);
   wireStaticListeners();
+  loadSallyAudioFromDB();
   loadBootstrap(localTodayIso());
 
   if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {

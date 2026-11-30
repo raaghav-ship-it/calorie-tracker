@@ -48,7 +48,8 @@ function doGet(e) {
         targets: readTargets_(ss),
         meals: readMealsForDate_(ss, targetDate, tz),
         dailySeries: readDailySeries_(ss, tz, 14),
-        weights: readWeights_(ss, tz)
+        weights: readWeights_(ss, tz),
+        sallyLogs: readSallyLogs_(ss, tz)
       });
     }
 
@@ -122,6 +123,20 @@ function doPost(e) {
     if (action === 'updateTargets') {
       var nextTargets = writeTargets_(ss, body.targets || {});
       return jsonOut_({ ok: true, targets: nextTargets });
+    }
+
+    if (action === 'logSally') {
+      var sallySec = Number(body.durationSec);
+      if (!isFinite(sallySec) || sallySec <= 0 || sallySec > 3600) {
+        return jsonOut_({ ok: false, error: 'Invalid duration.' });
+      }
+      var sallyLogs = appendSallyRow_(ss, body, tz);
+      return jsonOut_({ ok: true, sallyLogs: sallyLogs });
+    }
+
+    if (action === 'deleteSally') {
+      var afterSally = deleteSallyRow_(ss, body.id, tz);
+      return jsonOut_({ ok: true, sallyLogs: afterSally });
     }
 
     return jsonOut_({ ok: false, error: 'Unknown POST action: ' + action });
@@ -574,4 +589,74 @@ function deleteWeightRow_(ss, dateStr, tz) {
     }
   }
   return readWeights_(ss, tz);
+}
+
+// ============================================================================
+// BRING SALLY UP CHALLENGE LOGS
+// ============================================================================
+
+function ensureSallySheet_(ss) {
+  var sheet = ss.getSheetByName('Sally_Challenge');
+  if (!sheet) {
+    sheet = ss.insertSheet('Sally_Challenge');
+    sheet.appendRow(['Date', 'Duration_Sec', 'Duration_Fmt', 'Time', 'Exercise', 'Completed', 'ID']);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function readSallyLogs_(ss, tz) {
+  var sheet = ss.getSheetByName('Sally_Challenge');
+  if (!sheet || sheet.getLastRow() < 2) return [];
+
+  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 7).getValues();
+  var out = [];
+  for (var i = 0; i < rows.length; i++) {
+    var d = formatDateCell_(rows[i][0], tz);
+    var sec = Number(rows[i][1]);
+    if (!d || !isFinite(sec) || sec <= 0) continue;
+    out.push({
+      date: d,
+      durationSec: round1_(sec),
+      durationFmt: String(rows[i][2] || ''),
+      time: formatTimeCell_(rows[i][3], tz),
+      exercise: String(rows[i][4] || 'Push-ups'),
+      completed: String(rows[i][5] || '') === 'Yes',
+      id: String(rows[i][6] || ('sally_' + i))
+    });
+  }
+  return out;
+}
+
+function appendSallyRow_(ss, body, tz) {
+  var sheet = ensureSallySheet_(ss);
+  var now = new Date();
+  var dateStr = body.date ? String(body.date).trim() : Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var timeStr = body.time ? String(body.time).trim() : Utilities.formatDate(now, tz, 'HH:mm');
+  var sec = round1_(Number(body.durationSec));
+  var fmt = String(body.durationFmt || '');
+  var exercise = String(body.exercise || 'Push-ups');
+  var completed = sec >= 205 ? 'Yes' : 'No';
+  var id = String(body.id || ('sally_' + now.getTime()));
+
+  sheet.appendRow([dateStr, sec, fmt, timeStr, exercise, completed, id]);
+  var lastRow = sheet.getLastRow();
+  sheet.getRange(lastRow, 1).setNumberFormat('yyyy-mm-dd');
+  sheet.getRange(lastRow, 4).setNumberFormat('@');
+  return readSallyLogs_(ss, tz);
+}
+
+function deleteSallyRow_(ss, id, tz) {
+  if (!id) return readSallyLogs_(ss, tz);
+  var sheet = ss.getSheetByName('Sally_Challenge');
+  if (!sheet || sheet.getLastRow() < 2) return [];
+
+  var ids = sheet.getRange(2, 7, sheet.getLastRow() - 1, 1).getValues();
+  for (var i = 0; i < ids.length; i++) {
+    if (String(ids[i][0]) === String(id)) {
+      sheet.deleteRow(i + 2);
+      break;
+    }
+  }
+  return readSallyLogs_(ss, tz);
 }
