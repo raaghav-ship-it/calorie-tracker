@@ -1376,7 +1376,7 @@
       timeEl.textContent = String(sallyRun.prepLeft);
       cueEl.textContent = 'GET IN POSITION';
       cueEl.className = 'sally-cue-pill prep';
-      ringEl.className = 'sally-ring-progress countdown';
+      ringEl.setAttribute('class', 'sally-ring-progress countdown');
       const ratio = sallyRun.prepLeft / (state.sallyPrepSec || 5);
       ringEl.style.strokeDashoffset = (circ * (1 - ratio)).toFixed(1);
     } else if (sallyRun.phase === 'running') {
@@ -1384,7 +1384,7 @@
       const cue = sallyRun.currentCue;
       cueEl.textContent = cue === 'UP' ? 'SALLY UP ▲' : cue === 'DOWN' ? 'SALLY DOWN ▼' : 'HOLD READY';
       cueEl.className = 'sally-cue-pill ' + (cue === 'UP' ? 'up' : cue === 'DOWN' ? 'down' : '');
-      ringEl.className = 'sally-ring-progress' + (sallyRun.elapsedSec >= SALLY_FULL_SEC ? ' done' : '');
+      ringEl.setAttribute('class', 'sally-ring-progress' + (sallyRun.elapsedSec >= SALLY_FULL_SEC ? ' done' : ''));
       const ratio = Math.min(1, sallyRun.elapsedSec / SALLY_FULL_SEC);
       ringEl.style.strokeDashoffset = (circ * (1 - ratio)).toFixed(1);
     }
