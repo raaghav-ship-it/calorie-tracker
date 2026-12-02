@@ -641,9 +641,10 @@
     url.searchParams.set('action', action);
     url.searchParams.set('userId', state.cfg.userId || 'raaghav');
     url.searchParams.set('pin', state.cfg.pin);
+    url.searchParams.set('_t', String(Date.now()));
     Object.keys(params).forEach(k => url.searchParams.set(k, params[k]));
 
-    const res = await fetch(url.toString(), { method: 'GET' });
+    const res = await fetch(url.toString(), { method: 'GET', cache: 'no-store' });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Apps Script GET failed.');
     return data;
@@ -2973,12 +2974,23 @@
           if (health.displayName) state.cfg.displayName = health.displayName;
           if (health.userId) state.cfg.userId = health.userId;
           saveConfig(state.cfg);
+
+          // Wipe any previous user's in-memory data immediately before loading this user's Sheet rows
+          state.meals = [];
+          state.dailySeries = [];
+          state.weights = [];
+          state.sallyLogs = [];
+          state.selectedWeightIdx = null;
+          state.selectedCalIdx = null;
+          state.selectedSallyIdx = null;
+
           showToast(
             health.geminiConfigured
-              ? `Connected as ${health.displayName || userId}! Ready to scan.`
+              ? `Connected as ${health.displayName || userId}! Loading your data...`
               : 'Connected to Sheet! Remember to add GEMINI_API_KEY in Apps Script Properties.'
           );
           await loadBootstrap(state.selectedDate);
+          state.activeTab = 'today';
         } catch (err) {
           showToast(err.message || 'Connection test failed.', true);
         } finally {
