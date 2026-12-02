@@ -1,4 +1,4 @@
-const CACHE_NAME = 'snapcal-v9';
+const CACHE_NAME = 'snapcal-v10';
 const APP_SHELL = [
   './',
   './index.html',

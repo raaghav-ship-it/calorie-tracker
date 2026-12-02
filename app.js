@@ -96,6 +96,8 @@
       const saved = JSON.parse(localStorage.getItem(CFG_KEY) || '{}');
       return {
         appsScriptUrl: saved.appsScriptUrl || '',
+        userId: (saved.userId || 'raaghav').trim().toLowerCase(),
+        displayName: saved.displayName || '',
         pin: saved.pin || '',
         sheetUrl: saved.sheetUrl || DEFAULT_SHEET_URL,
         primaryModel: saved.primaryModel || '',
@@ -103,7 +105,7 @@
         demoMode: saved.demoMode !== undefined ? Boolean(saved.demoMode) : !saved.appsScriptUrl
       };
     } catch (_) {
-      return { appsScriptUrl: '', pin: '', sheetUrl: DEFAULT_SHEET_URL, primaryModel: '', theme: 'auto', demoMode: true };
+      return { appsScriptUrl: '', userId: 'raaghav', displayName: '', pin: '', sheetUrl: DEFAULT_SHEET_URL, primaryModel: '', theme: 'auto', demoMode: true };
     }
   }
 
@@ -231,9 +233,14 @@
     localStorage.setItem(DEMO_KEY, JSON.stringify(store));
   }
 
+  function thumbStorageKey() {
+    const uid = (state && state.cfg && state.cfg.userId) ? state.cfg.userId : 'raaghav';
+    return `${THUMB_KEY}_${uid}`;
+  }
+
   function getThumbMap() {
     try {
-      const arr = JSON.parse(localStorage.getItem(THUMB_KEY) || '[]');
+      const arr = JSON.parse(localStorage.getItem(thumbStorageKey()) || '[]');
       return new Map(arr);
     } catch (_) {
       return new Map();
@@ -248,7 +255,7 @@
       map.set(mealId, dataUrl);
       const entries = Array.from(map.entries());
       while (entries.length > 12) entries.shift();
-      localStorage.setItem(THUMB_KEY, JSON.stringify(entries));
+      localStorage.setItem(thumbStorageKey(), JSON.stringify(entries));
     } catch (_) {}
   }
 
@@ -632,6 +639,7 @@
   async function apiGet(action, params = {}) {
     const url = new URL(state.cfg.appsScriptUrl);
     url.searchParams.set('action', action);
+    url.searchParams.set('userId', state.cfg.userId || 'raaghav');
     url.searchParams.set('pin', state.cfg.pin);
     Object.keys(params).forEach(k => url.searchParams.set(k, params[k]));
 
@@ -645,7 +653,7 @@
     const res = await fetch(state.cfg.appsScriptUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, pin: state.cfg.pin, ...payload })
+      body: JSON.stringify({ action, userId: state.cfg.userId || 'raaghav', pin: state.cfg.pin, ...payload })
     });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Apps Script POST failed.');
@@ -686,9 +694,11 @@
     renderHeaderStatus();
     try {
       const data = await apiGet('bootstrap', { date: state.selectedDate });
-      if (data.sheetUrl || data.primaryModel) {
+      if (data.sheetUrl || data.primaryModel || data.displayName || data.userId) {
         if (data.sheetUrl) state.cfg.sheetUrl = data.sheetUrl;
         if (data.primaryModel) state.cfg.primaryModel = data.primaryModel;
+        if (data.displayName) state.cfg.displayName = data.displayName;
+        if (data.userId) state.cfg.userId = data.userId;
         saveConfig(state.cfg);
       }
       state.targets = data.targets || state.targets;
@@ -843,11 +853,17 @@
     const pill = document.getElementById('status-pill');
     const pillText = document.getElementById('status-pill-text');
     const refreshBtn = document.getElementById('btn-refresh');
+    const subtitleEl = document.getElementById('header-subtitle');
 
     const isLive = !state.cfg.demoMode && Boolean(state.cfg.appsScriptUrl);
     pill.classList.toggle('live', isLive);
     pillText.textContent = isLive ? 'Sheet ✓' : 'Demo Mode';
     refreshBtn.classList.toggle('spinning', state.isSyncing);
+    if (subtitleEl) {
+      subtitleEl.textContent = isLive && state.cfg.displayName
+        ? `Hi, ${state.cfg.displayName}`
+        : 'Photo Calorie & Weight';
+    }
 
     const composer = document.getElementById('quick-composer');
     const mainView = document.getElementById('main-view');
@@ -2053,8 +2069,12 @@
             <label for="cfg-url">Apps Script Web App URL</label>
             <input id="cfg-url" class="input" type="url" value="${esc(state.cfg.appsScriptUrl)}" placeholder="https://script.google.com/macros/s/.../exec" />
           </div>
-          <div class="field full">
-            <label for="cfg-pin">Personal PIN (matches APP_PIN in Script Properties)</label>
+          <div class="field">
+            <label for="cfg-user">User ID</label>
+            <input id="cfg-user" class="input" type="text" value="${esc(state.cfg.userId || 'raaghav')}" placeholder="e.g. raaghav or mad" autocapitalize="none" autocomplete="username" />
+          </div>
+          <div class="field">
+            <label for="cfg-pin">Personal PIN</label>
             <input id="cfg-pin" class="input" type="password" value="${esc(state.cfg.pin)}" placeholder="e.g. 2468" />
           </div>
           <div class="field full" style="display:flex; flex-direction:row; gap:8px;">
@@ -2066,6 +2086,16 @@
             ` : ''}
           </div>
         </form>
+
+        ${state.cfg.appsScriptUrl ? `
+          <div style="padding-top:10px; border-top:1px solid var(--border-subtle); display:flex; flex-direction:column; gap:8px;">
+            <div style="font-size:12px; font-weight:600; color:var(--muted);">Share Setup Link with Another User (No PIN included)</div>
+            <div style="display:flex; gap:8px;">
+              <input id="invite-user-id" class="input" style="flex:1;" type="text" value="mad" placeholder="User ID (e.g. mad)" autocapitalize="none" />
+              <button type="button" id="btn-copy-invite" class="btn btn-secondary btn-sm">Copy Link</button>
+            </div>
+          </div>
+        ` : ''}
       </section>
 
       <!-- Daily Targets Editor -->
@@ -2879,9 +2909,27 @@
         return;
       }
 
+      if (e.target.closest('#btn-copy-invite')) {
+        const uid = (document.getElementById('invite-user-id').value || '').trim().toLowerCase();
+        if (!uid) {
+          showToast('Enter a User ID to share (e.g. mad).', true);
+          return;
+        }
+        const base = window.location.origin + window.location.pathname;
+        const link = `${base}?url=${encodeURIComponent(state.cfg.appsScriptUrl)}&user=${encodeURIComponent(uid)}`;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(link)
+            .then(() => showToast(`Copied setup link for "${uid}"! Send it and share their PIN.`))
+            .catch(() => showToast(link));
+        } else {
+          window.prompt('Copy setup link:', link);
+        }
+        return;
+      }
+
       if (e.target.closest('#btn-reset-demo')) {
         localStorage.removeItem(DEMO_KEY);
-        localStorage.removeItem(THUMB_KEY);
+        localStorage.removeItem(thumbStorageKey());
         loadBootstrap(localTodayIso());
         showToast('Demo data reset.');
       }
@@ -2903,12 +2951,14 @@
       if (e.target.id === 'conn-form') {
         e.preventDefault();
         const url = document.getElementById('cfg-url').value.trim();
+        const userId = (document.getElementById('cfg-user').value || 'raaghav').trim().toLowerCase();
         const pin = document.getElementById('cfg-pin').value.trim();
-        if (!url || !pin) {
-          showToast('Enter both your Apps Script Web App URL and PIN.', true);
+        if (!url || !pin || !userId) {
+          showToast('Enter your Apps Script URL, User ID, and PIN.', true);
           return;
         }
         state.cfg.appsScriptUrl = url;
+        state.cfg.userId = userId;
         state.cfg.pin = pin;
         saveConfig(state.cfg);
 
@@ -2920,10 +2970,12 @@
           state.cfg.demoMode = false;
           if (health.sheetUrl) state.cfg.sheetUrl = health.sheetUrl;
           if (health.primaryModel) state.cfg.primaryModel = health.primaryModel;
+          if (health.displayName) state.cfg.displayName = health.displayName;
+          if (health.userId) state.cfg.userId = health.userId;
           saveConfig(state.cfg);
           showToast(
             health.geminiConfigured
-              ? `Connected! Gemini (${health.primaryModel}) ready.`
+              ? `Connected as ${health.displayName || userId}! Ready to scan.`
               : 'Connected to Sheet! Remember to add GEMINI_API_KEY in Apps Script Properties.'
           );
           await loadBootstrap(state.selectedDate);
@@ -3117,8 +3169,30 @@
   }
 
   // --------------------------------------------------------------------------
-  // BOOT
+  // BOOT & INVITE LINK AUTO-FILL
   // --------------------------------------------------------------------------
+  function applyInviteParamsFromUrl() {
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      const urlParam = (qs.get('url') || '').trim();
+      const userParam = (qs.get('user') || '').trim().toLowerCase();
+      if (urlParam || userParam) {
+        if (urlParam) state.cfg.appsScriptUrl = urlParam;
+        if (userParam) state.cfg.userId = userParam;
+        state.cfg.pin = '';
+        state.cfg.displayName = '';
+        state.cfg.demoMode = true;
+        saveConfig(state.cfg);
+        state.activeTab = 'settings';
+        window.history.replaceState({}, document.title, window.location.pathname);
+        setTimeout(() => {
+          showToast(`Profile "${userParam || 'user'}" pre-filled — enter your PIN and tap Save & Test.`);
+        }, 250);
+      }
+    } catch (_) {}
+  }
+
+  applyInviteParamsFromUrl();
   applyTheme(state.cfg.theme);
   wireStaticListeners();
   loadSallyAudioFromDB();

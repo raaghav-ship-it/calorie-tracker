@@ -14,21 +14,24 @@
 
 var DEFAULT_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
 var DEFAULT_FALLBACK_MODEL = 'gemini-3.8-flash';
+var DEFAULT_PRIMARY_USER = 'raaghav';
 
 function doGet(e) {
   try {
     var params = (e && e.parameter) || {};
     var props = PropertiesService.getScriptProperties();
-    var auth = verifyPin_(params.pin, props);
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var auth = verifyUser_(params.userId, params.pin, ss, props);
     if (!auth.ok) return jsonOut_(auth);
 
     var action = String(params.action || 'health');
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
     var tz = ss.getSpreadsheetTimeZone() || 'Asia/Kolkata';
 
     if (action === 'health') {
       return jsonOut_({
         ok: true,
+        userId: auth.userId,
+        displayName: auth.displayName,
         sheetUrl: ss.getUrl(),
         sheetName: ss.getName(),
         timezone: tz,
@@ -42,14 +45,16 @@ function doGet(e) {
       var targetDate = params.date ? String(params.date).trim() : todayIso_(tz);
       return jsonOut_({
         ok: true,
+        userId: auth.userId,
+        displayName: auth.displayName,
         date: targetDate,
         sheetUrl: ss.getUrl(),
         primaryModel: props.getProperty('GEMINI_MODEL') || DEFAULT_PRIMARY_MODEL,
-        targets: readTargets_(ss),
-        meals: readMealsForDate_(ss, targetDate, tz),
-        dailySeries: readDailySeries_(ss, tz, 14),
-        weights: readWeights_(ss, tz),
-        sallyLogs: readSallyLogs_(ss, tz)
+        targets: auth.targets || readTargets_(ss),
+        meals: readMealsForDate_(ss, targetDate, tz, auth.userId),
+        dailySeries: readDailySeries_(ss, tz, 14, auth.userId),
+        weights: readWeights_(ss, tz, auth.userId),
+        sallyLogs: readSallyLogs_(ss, tz, auth.userId)
       });
     }
 
@@ -64,11 +69,11 @@ function doPost(e) {
     var raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     var body = JSON.parse(raw);
     var props = PropertiesService.getScriptProperties();
-    var auth = verifyPin_(body.pin, props);
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var auth = verifyUser_(body.userId, body.pin, ss, props);
     if (!auth.ok) return jsonOut_(auth);
 
     var action = String(body.action || '');
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
     var tz = ss.getSpreadsheetTimeZone() || 'Asia/Kolkata';
 
     if (action === 'analyzeMeal') {
@@ -76,88 +81,151 @@ function doPost(e) {
       return jsonOut_(result);
     }
 
-    if (action === 'saveMeal') {
-      var saved = saveMealRow_(ss, body, tz);
-      var weights = null;
-      if (body.optionalWeightKg !== undefined && body.optionalWeightKg !== null && String(body.optionalWeightKg).trim() !== '') {
-        var wVal = Number(body.optionalWeightKg);
-        if (!isFinite(wVal) || wVal < 20 || wVal > 350) {
-          return jsonOut_({ ok: false, error: 'Optional weight must be between 20 and 350 kg.' });
+    return withWriteLock_(function () {
+      if (action === 'saveMeal') {
+        var saved = saveMealRow_(ss, body, tz, auth.userId);
+        var weights = null;
+        if (body.optionalWeightKg !== undefined && body.optionalWeightKg !== null && String(body.optionalWeightKg).trim() !== '') {
+          var wVal = Number(body.optionalWeightKg);
+          if (!isFinite(wVal) || wVal < 20 || wVal > 350) {
+            return jsonOut_({ ok: false, error: 'Optional weight must be between 20 and 350 kg.' });
+          }
+          weights = upsertWeightRow_(ss, saved.date, wVal, body.weightNote || 'Logged with meal', tz, auth);
         }
-        weights = upsertWeightRow_(ss, saved.date, wVal, body.weightNote || 'Logged with meal', tz);
+        return jsonOut_({
+          ok: true,
+          id: saved.id,
+          meal: saved,
+          weights: weights,
+          dailySeries: readDailySeries_(ss, tz, 14, auth.userId)
+        });
       }
-      return jsonOut_({
-        ok: true,
-        id: saved.id,
-        meal: saved,
-        weights: weights,
-        dailySeries: readDailySeries_(ss, tz, 14)
-      });
-    }
 
-    if (action === 'deleteMeal') {
-      var deleted = deleteMealRow_(ss, body.id);
-      return jsonOut_({
-        ok: deleted,
-        error: deleted ? undefined : 'Meal ID not found.',
-        dailySeries: readDailySeries_(ss, tz, 14)
-      });
-    }
-
-    if (action === 'logWeight') {
-      var dateStr = body.date ? String(body.date).trim() : todayIso_(tz);
-      var kg = Number(body.weightKg);
-      if (!isFinite(kg) || kg < 20 || kg > 350) {
-        return jsonOut_({ ok: false, error: 'Weight must be between 20 and 350 kg.' });
+      if (action === 'deleteMeal') {
+        var deleted = deleteMealRow_(ss, body.id, auth.userId);
+        return jsonOut_({
+          ok: deleted,
+          error: deleted ? undefined : 'Meal ID not found.',
+          dailySeries: readDailySeries_(ss, tz, 14, auth.userId)
+        });
       }
-      var updatedWeights = upsertWeightRow_(ss, dateStr, kg, body.note || '', tz);
-      return jsonOut_({ ok: true, weights: updatedWeights });
-    }
 
-    if (action === 'deleteWeight') {
-      var wDate = String(body.date || '').trim();
-      var afterWeights = deleteWeightRow_(ss, wDate, tz);
-      return jsonOut_({ ok: true, weights: afterWeights });
-    }
-
-    if (action === 'updateTargets') {
-      var nextTargets = writeTargets_(ss, body.targets || {});
-      return jsonOut_({ ok: true, targets: nextTargets });
-    }
-
-    if (action === 'logSally') {
-      var sallySec = Number(body.durationSec);
-      if (!isFinite(sallySec) || sallySec <= 0 || sallySec > 3600) {
-        return jsonOut_({ ok: false, error: 'Invalid duration.' });
+      if (action === 'logWeight') {
+        var dateStr = body.date ? String(body.date).trim() : todayIso_(tz);
+        var kg = Number(body.weightKg);
+        if (!isFinite(kg) || kg < 20 || kg > 350) {
+          return jsonOut_({ ok: false, error: 'Weight must be between 20 and 350 kg.' });
+        }
+        var updatedWeights = upsertWeightRow_(ss, dateStr, kg, body.note || '', tz, auth);
+        return jsonOut_({ ok: true, weights: updatedWeights });
       }
-      var sallyLogs = appendSallyRow_(ss, body, tz);
-      return jsonOut_({ ok: true, sallyLogs: sallyLogs });
-    }
 
-    if (action === 'deleteSally') {
-      var afterSally = deleteSallyRow_(ss, body.id, tz);
-      return jsonOut_({ ok: true, sallyLogs: afterSally });
-    }
+      if (action === 'deleteWeight') {
+        var wDate = String(body.date || '').trim();
+        var afterWeights = deleteWeightRow_(ss, wDate, tz, auth.userId);
+        return jsonOut_({ ok: true, weights: afterWeights });
+      }
 
-    return jsonOut_({ ok: false, error: 'Unknown POST action: ' + action });
+      if (action === 'updateTargets') {
+        var nextTargets = writeTargetsForUser_(ss, auth, body.targets || {});
+        return jsonOut_({ ok: true, targets: nextTargets });
+      }
+
+      if (action === 'logSally') {
+        var sallySec = Number(body.durationSec);
+        if (!isFinite(sallySec) || sallySec <= 0 || sallySec > 3600) {
+          return jsonOut_({ ok: false, error: 'Invalid duration.' });
+        }
+        var sallyLogs = appendSallyRow_(ss, body, tz, auth.userId);
+        return jsonOut_({ ok: true, sallyLogs: sallyLogs });
+      }
+
+      if (action === 'deleteSally') {
+        var afterSally = deleteSallyRow_(ss, body.id, tz, auth.userId);
+        return jsonOut_({ ok: true, sallyLogs: afterSally });
+      }
+
+      return jsonOut_({ ok: false, error: 'Unknown POST action: ' + action });
+    });
   } catch (err) {
     return jsonOut_({ ok: false, error: err && err.message ? err.message : String(err) });
   }
 }
 
 // ============================================================================
-// AUTH & RESPONSE HELPERS
+// AUTH, LOCKING & RESPONSE HELPERS
 // ============================================================================
 
-function verifyPin_(providedPin, props) {
-  var expectedPin = props.getProperty('APP_PIN');
-  if (!expectedPin || String(expectedPin).trim() === '') {
+function normalizeUser_(val) {
+  var s = String(val || '').trim().toLowerCase();
+  return s || DEFAULT_PRIMARY_USER;
+}
+
+function withWriteLock_(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function verifyUser_(rawUserId, providedPin, ss, props) {
+  var requestedId = normalizeUser_(rawUserId);
+  var pinStr = String(providedPin || '').trim();
+  var fallbackPin = String(props.getProperty('APP_PIN') || '').trim();
+  var usersSheet = ss.getSheetByName('Users');
+
+  if (usersSheet && usersSheet.getLastRow() >= 2) {
+    var rows = usersSheet.getRange(2, 1, usersSheet.getLastRow() - 1, 9).getValues();
+    for (var i = 0; i < rows.length; i++) {
+      var uid = String(rows[i][0] || '').trim().toLowerCase();
+      if (!uid || uid !== requestedId) continue;
+
+      var rowPin = String(rows[i][2] || '').trim();
+      var expectedPin = rowPin || (uid === DEFAULT_PRIMARY_USER ? fallbackPin : '');
+      if (!expectedPin) {
+        return { ok: false, error: 'PIN not set for user "' + uid + '" in the Users tab.' };
+      }
+      if (pinStr !== expectedPin) {
+        return { ok: false, error: 'Unauthorized: invalid PIN for "' + uid + '".' };
+      }
+
+      var baseTargets = readTargets_(ss);
+      var userTargets = {
+        calories: Number(rows[i][3]) || baseTargets.calories,
+        protein: Number(rows[i][4]) || baseTargets.protein,
+        carbs: Number(rows[i][5]) || baseTargets.carbs,
+        fat: Number(rows[i][6]) || baseTargets.fat,
+        goalWeight: Number(rows[i][7]) || baseTargets.goalWeight,
+        fiber: Number(rows[i][8]) || baseTargets.fiber
+      };
+      return {
+        ok: true,
+        userId: uid,
+        displayName: String(rows[i][1] || uid).trim(),
+        rowIndex: i + 2,
+        targets: userTargets
+      };
+    }
+    return { ok: false, error: 'Unknown User ID "' + requestedId + '". Check the Users tab in Google Sheets.' };
+  }
+
+  // Fallback for single-user sheets without a Users tab
+  if (!fallbackPin) {
     return { ok: false, error: 'Server setup incomplete: set APP_PIN in Apps Script Properties.' };
   }
-  if (String(providedPin || '').trim() !== String(expectedPin).trim()) {
+  if (pinStr !== fallbackPin) {
     return { ok: false, error: 'Unauthorized: invalid PIN.' };
   }
-  return { ok: true };
+  return {
+    ok: true,
+    userId: DEFAULT_PRIMARY_USER,
+    displayName: 'Primary',
+    rowIndex: -1,
+    targets: readTargets_(ss)
+  };
 }
 
 function jsonOut_(obj) {
@@ -384,11 +452,8 @@ function readTargets_(ss) {
   return defaults;
 }
 
-function writeTargets_(ss, t) {
-  var sheet = ss.getSheetByName('Targets');
-  if (!sheet) throw new Error('Targets sheet missing.');
-
-  var current = readTargets_(ss);
+function writeTargetsForUser_(ss, auth, t) {
+  var current = auth.targets || readTargets_(ss);
   var next = {
     calories: Number(t.calories) || current.calories,
     protein: Number(t.protein) || current.protein,
@@ -398,25 +463,39 @@ function writeTargets_(ss, t) {
     fiber: Number(t.fiber) || current.fiber
   };
 
-  sheet.getRange('B2:B7').setValues([
-    [next.calories],
-    [next.protein],
-    [next.carbs],
-    [next.fat],
-    [next.goalWeight],
-    [next.fiber]
-  ]);
+  var usersSheet = ss.getSheetByName('Users');
+  if (usersSheet && auth.rowIndex && auth.rowIndex >= 2) {
+    usersSheet.getRange(auth.rowIndex, 4, 1, 6).setValues([[
+      next.calories, next.protein, next.carbs, next.fat, next.goalWeight, next.fiber
+    ]]);
+  }
+
+  if (auth.userId === DEFAULT_PRIMARY_USER) {
+    var sheet = ss.getSheetByName('Targets');
+    if (sheet) {
+      sheet.getRange('B2:B7').setValues([
+        [next.calories],
+        [next.protein],
+        [next.carbs],
+        [next.fat],
+        [next.goalWeight],
+        [next.fiber]
+      ]);
+    }
+  }
   return next;
 }
 
-function readMealsForDate_(ss, targetDate, tz) {
+function readMealsForDate_(ss, targetDate, tz, userId) {
   var sheet = ss.getSheetByName('Meals');
   if (!sheet || sheet.getLastRow() < 2) return [];
 
-  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 12).getValues();
+  var cols = Math.max(13, sheet.getLastColumn());
+  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, cols).getValues();
   var out = [];
   for (var i = 0; i < values.length; i++) {
     var row = values[i];
+    if (normalizeUser_(row[12]) !== userId) continue;
     var d = formatDateCell_(row[1], tz);
     if (d !== targetDate) continue;
     out.push({
@@ -437,24 +516,26 @@ function readMealsForDate_(ss, targetDate, tz) {
   return out;
 }
 
-function readDailySeries_(ss, tz, limitDays) {
+function readDailySeries_(ss, tz, limitDays, userId) {
   var sheet = ss.getSheetByName('Meals');
   if (!sheet || sheet.getLastRow() < 2) return [];
 
-  var values = sheet.getRange(2, 2, sheet.getLastRow() - 1, 10).getValues();
+  var cols = Math.max(13, sheet.getLastColumn());
+  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, cols).getValues();
   var byDate = {};
   for (var i = 0; i < values.length; i++) {
     var row = values[i];
-    var d = formatDateCell_(row[0], tz);
+    if (normalizeUser_(row[12]) !== userId) continue;
+    var d = formatDateCell_(row[1], tz);
     if (!d) continue;
     if (!byDate[d]) {
       byDate[d] = { date: d, calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0, count: 0 };
     }
-    byDate[d].calories += Math.round(Number(row[5]) || 0);
-    byDate[d].protein = round1_(byDate[d].protein + (Number(row[6]) || 0));
-    byDate[d].carbs = round1_(byDate[d].carbs + (Number(row[7]) || 0));
-    byDate[d].fat = round1_(byDate[d].fat + (Number(row[8]) || 0));
-    byDate[d].fiber = round1_(byDate[d].fiber + (Number(row[9]) || 0));
+    byDate[d].calories += Math.round(Number(row[6]) || 0);
+    byDate[d].protein = round1_(byDate[d].protein + (Number(row[7]) || 0));
+    byDate[d].carbs = round1_(byDate[d].carbs + (Number(row[8]) || 0));
+    byDate[d].fat = round1_(byDate[d].fat + (Number(row[9]) || 0));
+    byDate[d].fiber = round1_(byDate[d].fiber + (Number(row[10]) || 0));
     byDate[d].count += 1;
   }
 
@@ -465,7 +546,7 @@ function readDailySeries_(ss, tz, limitDays) {
   return keys.map(function (k) { return byDate[k]; });
 }
 
-function saveMealRow_(ss, body, tz) {
+function saveMealRow_(ss, body, tz, userId) {
   var sheet = ss.getSheetByName('Meals');
   if (!sheet) throw new Error('Meals sheet missing.');
 
@@ -483,7 +564,7 @@ function saveMealRow_(ss, body, tz) {
   var fiber = round1_(body.fiber);
   var notes = String(body.notes || '');
 
-  sheet.appendRow([id, date, time, mealType, title, foodItems, calories, protein, carbs, fat, fiber, notes]);
+  sheet.appendRow([id, date, time, mealType, title, foodItems, calories, protein, carbs, fat, fiber, notes, userId]);
   var lastRow = sheet.getLastRow();
   sheet.getRange(lastRow, 2).setNumberFormat('yyyy-mm-dd');
   sheet.getRange(lastRow, 3).setNumberFormat('@');
@@ -504,14 +585,15 @@ function saveMealRow_(ss, body, tz) {
   };
 }
 
-function deleteMealRow_(ss, id) {
+function deleteMealRow_(ss, id, userId) {
   if (!id) return false;
   var sheet = ss.getSheetByName('Meals');
   if (!sheet || sheet.getLastRow() < 2) return false;
 
-  var ids = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
-  for (var i = 0; i < ids.length; i++) {
-    if (String(ids[i][0]) === String(id)) {
+  var cols = Math.max(13, sheet.getLastColumn());
+  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, cols).getValues();
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i][0]) === String(id) && normalizeUser_(rows[i][12]) === userId) {
       sheet.deleteRow(i + 2);
       return true;
     }
@@ -519,13 +601,15 @@ function deleteMealRow_(ss, id) {
   return false;
 }
 
-function readWeights_(ss, tz) {
+function readWeights_(ss, tz, userId) {
   var sheet = ss.getSheetByName('Weight_Log');
   if (!sheet || sheet.getLastRow() < 2) return [];
 
-  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues();
+  var cols = Math.max(5, sheet.getLastColumn());
+  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, cols).getValues();
   var out = [];
   for (var i = 0; i < rows.length; i++) {
+    if (normalizeUser_(rows[i][4]) !== userId) continue;
     var d = formatDateCell_(rows[i][0], tz);
     var w = Number(rows[i][1]);
     if (!d || !isFinite(w) || w <= 0) continue;
@@ -540,19 +624,22 @@ function readWeights_(ss, tz) {
   return out;
 }
 
-function upsertWeightRow_(ss, dateStr, weightKg, note, tz) {
+function upsertWeightRow_(ss, dateStr, weightKg, note, tz, auth) {
   var sheet = ss.getSheetByName('Weight_Log');
   if (!sheet) throw new Error('Weight_Log sheet missing.');
 
+  var userId = auth.userId;
+  var goalKgVal = (auth.targets && auth.targets.goalWeight) ? Number(auth.targets.goalWeight) : '=Targets!$B$6';
   var cleanWeight = round1_(weightKg);
   var cleanNote = String(note || '').trim();
   var lastRow = sheet.getLastRow();
   var foundRow = -1;
 
   if (lastRow >= 2) {
-    var dates = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
-    for (var i = 0; i < dates.length; i++) {
-      if (formatDateCell_(dates[i][0], tz) === dateStr) {
+    var cols = Math.max(5, sheet.getLastColumn());
+    var rows = sheet.getRange(2, 1, lastRow - 1, cols).getValues();
+    for (var i = 0; i < rows.length; i++) {
+      if (formatDateCell_(rows[i][0], tz) === dateStr && normalizeUser_(rows[i][4]) === userId) {
         foundRow = i + 2;
         break;
       }
@@ -561,34 +648,36 @@ function upsertWeightRow_(ss, dateStr, weightKg, note, tz) {
 
   if (foundRow > 0) {
     sheet.getRange(foundRow, 2).setValue(cleanWeight);
+    sheet.getRange(foundRow, 3).setValue(goalKgVal);
     sheet.getRange(foundRow, 4).setValue(cleanNote);
+    sheet.getRange(foundRow, 5).setValue(userId);
   } else {
-    sheet.appendRow([dateStr, cleanWeight, '=Targets!$B$6', cleanNote]);
+    sheet.appendRow([dateStr, cleanWeight, goalKgVal, cleanNote, userId]);
     var newRow = sheet.getLastRow();
     sheet.getRange(newRow, 1).setNumberFormat('yyyy-mm-dd');
   }
 
-  // Keep rows sorted chronologically so the Sheet chart plots smoothly
   var totalRows = sheet.getLastRow();
   if (totalRows >= 3) {
-    sheet.getRange(2, 1, totalRows - 1, 4).sort({ column: 1, ascending: true });
+    sheet.getRange(2, 1, totalRows - 1, 5).sort({ column: 1, ascending: true });
   }
 
-  return readWeights_(ss, tz);
+  return readWeights_(ss, tz, userId);
 }
 
-function deleteWeightRow_(ss, dateStr, tz) {
+function deleteWeightRow_(ss, dateStr, tz, userId) {
   var sheet = ss.getSheetByName('Weight_Log');
   if (!sheet || sheet.getLastRow() < 2) return [];
 
-  var dates = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
-  for (var i = 0; i < dates.length; i++) {
-    if (formatDateCell_(dates[i][0], tz) === dateStr) {
+  var cols = Math.max(5, sheet.getLastColumn());
+  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, cols).getValues();
+  for (var i = 0; i < rows.length; i++) {
+    if (formatDateCell_(rows[i][0], tz) === dateStr && normalizeUser_(rows[i][4]) === userId) {
       sheet.deleteRow(i + 2);
       break;
     }
   }
-  return readWeights_(ss, tz);
+  return readWeights_(ss, tz, userId);
 }
 
 // ============================================================================
@@ -599,19 +688,21 @@ function ensureSallySheet_(ss) {
   var sheet = ss.getSheetByName('Sally_Challenge');
   if (!sheet) {
     sheet = ss.insertSheet('Sally_Challenge');
-    sheet.appendRow(['Date', 'Duration_Sec', 'Duration_Fmt', 'Time', 'Exercise', 'Completed', 'ID']);
+    sheet.appendRow(['Date', 'Duration_Sec', 'Duration_Fmt', 'Time', 'Exercise', 'Completed', 'ID', 'User']);
     sheet.setFrozenRows(1);
   }
   return sheet;
 }
 
-function readSallyLogs_(ss, tz) {
+function readSallyLogs_(ss, tz, userId) {
   var sheet = ss.getSheetByName('Sally_Challenge');
   if (!sheet || sheet.getLastRow() < 2) return [];
 
-  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 7).getValues();
+  var cols = Math.max(8, sheet.getLastColumn());
+  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, cols).getValues();
   var out = [];
   for (var i = 0; i < rows.length; i++) {
+    if (normalizeUser_(rows[i][7]) !== userId) continue;
     var d = formatDateCell_(rows[i][0], tz);
     var sec = Number(rows[i][1]);
     if (!d || !isFinite(sec) || sec <= 0) continue;
@@ -628,7 +719,7 @@ function readSallyLogs_(ss, tz) {
   return out;
 }
 
-function appendSallyRow_(ss, body, tz) {
+function appendSallyRow_(ss, body, tz, userId) {
   var sheet = ensureSallySheet_(ss);
   var now = new Date();
   var dateStr = body.date ? String(body.date).trim() : Utilities.formatDate(now, tz, 'yyyy-MM-dd');
@@ -639,24 +730,25 @@ function appendSallyRow_(ss, body, tz) {
   var completed = sec >= 205 ? 'Yes' : 'No';
   var id = String(body.id || ('sally_' + now.getTime()));
 
-  sheet.appendRow([dateStr, sec, fmt, timeStr, exercise, completed, id]);
+  sheet.appendRow([dateStr, sec, fmt, timeStr, exercise, completed, id, userId]);
   var lastRow = sheet.getLastRow();
   sheet.getRange(lastRow, 1).setNumberFormat('yyyy-mm-dd');
   sheet.getRange(lastRow, 4).setNumberFormat('@');
-  return readSallyLogs_(ss, tz);
+  return readSallyLogs_(ss, tz, userId);
 }
 
-function deleteSallyRow_(ss, id, tz) {
-  if (!id) return readSallyLogs_(ss, tz);
+function deleteSallyRow_(ss, id, tz, userId) {
+  if (!id) return readSallyLogs_(ss, tz, userId);
   var sheet = ss.getSheetByName('Sally_Challenge');
   if (!sheet || sheet.getLastRow() < 2) return [];
 
-  var ids = sheet.getRange(2, 7, sheet.getLastRow() - 1, 1).getValues();
-  for (var i = 0; i < ids.length; i++) {
-    if (String(ids[i][0]) === String(id)) {
+  var cols = Math.max(8, sheet.getLastColumn());
+  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, cols).getValues();
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i][6]) === String(id) && normalizeUser_(rows[i][7]) === userId) {
       sheet.deleteRow(i + 2);
       break;
     }
   }
-  return readSallyLogs_(ss, tz);
+  return readSallyLogs_(ss, tz, userId);
 }
