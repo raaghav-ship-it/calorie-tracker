@@ -751,6 +751,24 @@
     return res.meal;
   }
 
+  async function persistMealUpdate(updatedMeal) {
+    if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
+      const store = loadDemoStore();
+      const list = store.mealsByDate[state.selectedDate] || [];
+      const idx = list.findIndex(m => m.id === updatedMeal.id);
+      if (idx >= 0) {
+        list[idx] = { ...list[idx], ...updatedMeal };
+        saveDemoStore(store);
+      }
+      await loadBootstrap(state.selectedDate);
+      return true;
+    }
+
+    await apiPost('updateMeal', updatedMeal);
+    await loadBootstrap(state.selectedDate);
+    return true;
+  }
+
   async function removeMeal(mealId) {
     if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
       const store = loadDemoStore();
@@ -941,7 +959,7 @@
                     <span>Delete</span>
                   </button>
                 </div>
-                <div class="swipe-content meal-item-card">
+                <div class="swipe-content meal-item-card" data-edit-meal="${esc(m.id)}" style="cursor:pointer;">
                   <div class="meal-top">
                     <img class="meal-thumb" src="${imgSrc}" alt="${esc(m.title)}" />
                     <div class="meal-info">
@@ -957,6 +975,7 @@
                     <span class="meal-macros tabular">
                       ${esc(m.time)} · P ${round1(m.protein)}g · C ${round1(m.carbs)}g · F ${round1(m.fat)}g · Fib ${round1(m.fiber)}g
                     </span>
+                    <span style="font-size:12px; font-weight:600; color:var(--primary);">Edit</span>
                   </div>
                 </div>
               </div>
@@ -2186,6 +2205,85 @@
 
     backdrop.classList.remove('hidden');
 
+    if (state.modal.kind === 'editMeal') {
+      const em = state.modal;
+      const slotPills = SLOTS.map(s => `
+        <button type="button" class="slot-pill-btn ${em.mealType === s ? 'active' : ''}" data-edit-slot="${s}">${s}</button>
+      `).join('');
+      sheet.innerHTML = `
+        <div class="modal-handle"></div>
+        <div class="section-header">
+          <h3 style="margin:0; font-size:16px;">Edit Meal <span style="color:var(--muted); font-size:12px;">${esc(em.time || '')}</span></h3>
+          <button class="btn btn-secondary btn-sm" id="btn-close-modal" type="button">Cancel</button>
+        </div>
+
+        <form id="edit-meal-form" class="field-grid">
+          <div class="field full">
+            <label>Meal Slot</label>
+            <div class="slot-pills">${slotPills}</div>
+          </div>
+          <div class="field full">
+            <label for="em-title">Title</label>
+            <input id="em-title" class="input" type="text" value="${esc(em.title)}" required />
+          </div>
+          <div class="field full">
+            <label for="em-items">Food Items</label>
+            <input id="em-items" class="input" type="text" value="${esc(em.foodItems)}" placeholder="e.g. 2 Dosas, Sambar, 2 Boiled Eggs" />
+          </div>
+          <div class="field full">
+            <label for="em-notes">Note</label>
+            <input id="em-notes" class="input" type="text" value="${esc(em.notes)}" placeholder="e.g. less oil, home-cooked" />
+          </div>
+
+          <div class="field full">
+            <button type="button" class="btn btn-secondary btn-sm btn-full" id="btn-edit-recalc" ${em.recalculating ? 'disabled' : ''}>
+              ${em.recalculating ? 'Recalculating macros...' : '✨ Recalculate Calories from Edited Items'}
+            </button>
+          </div>
+
+          <div class="field full">
+            <div class="section-header">
+              <label style="margin:0;">Quick Portion Scale</label>
+              <div class="mult-pills">
+                ${[0.5, 0.75, 1.25, 1.5, 2].map(f => `
+                  <button type="button" class="mult-btn" data-edit-scale="${f}">${f}x</button>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="em-cal">Calories (kcal)</label>
+            <input id="em-cal" class="input tabular" type="number" min="0" max="6000" value="${Math.round(em.calories)}" required />
+          </div>
+          <div class="field">
+            <label for="em-p">Protein (g)</label>
+            <input id="em-p" class="input tabular" type="number" step="0.1" min="0" value="${round1(em.protein)}" required />
+          </div>
+          <div class="field">
+            <label for="em-c">Carbs (g)</label>
+            <input id="em-c" class="input tabular" type="number" step="0.1" min="0" value="${round1(em.carbs)}" required />
+          </div>
+          <div class="field">
+            <label for="em-f">Fat (g)</label>
+            <input id="em-f" class="input tabular" type="number" step="0.1" min="0" value="${round1(em.fat)}" required />
+          </div>
+          <div class="field full">
+            <label for="em-fib">Fiber (g)</label>
+            <input id="em-fib" class="input tabular" type="number" step="0.1" min="0" value="${round1(em.fiber)}" required />
+          </div>
+
+          <div class="field full" style="display:flex; flex-direction:row; gap:8px;">
+            <button class="btn btn-primary" style="flex:1;" type="submit" ${em.saving ? 'disabled' : ''}>
+              ${em.saving ? 'Saving...' : 'Save Changes'}
+            </button>
+            <button class="btn btn-danger" type="button" id="btn-edit-delete" ${em.saving ? 'disabled' : ''}>Delete</button>
+          </div>
+        </form>
+      `;
+      return;
+    }
+
     if (state.modal.kind === 'quickWeight') {
       const existing = state.weights.find(w => w.date === state.selectedDate);
       const startKg = existing ? existing.weightKg : getLastWeightKg();
@@ -2764,6 +2862,32 @@
         return;
       }
 
+      const editMealEl = e.target.closest('[data-edit-meal]');
+      if (editMealEl) {
+        const meal = state.meals.find(m => m.id === editMealEl.dataset.editMeal);
+        if (meal) {
+          stopAutoSaveTimer();
+          state.modal = {
+            kind: 'editMeal',
+            id: meal.id,
+            time: meal.time,
+            mealType: meal.mealType || 'Dinner',
+            title: meal.title || '',
+            foodItems: meal.foodItems || '',
+            notes: meal.notes || '',
+            calories: Math.round(Number(meal.calories) || 0),
+            protein: round1(meal.protein),
+            carbs: round1(meal.carbs),
+            fat: round1(meal.fat),
+            fiber: round1(meal.fiber),
+            saving: false,
+            recalculating: false
+          };
+          renderModal();
+        }
+        return;
+      }
+
       if (e.target.closest('#btn-prev-day')) {
         loadBootstrap(shiftDateIso(state.selectedDate, -1));
         return;
@@ -3126,6 +3250,79 @@
         return;
       }
 
+      const editSlotBtn = e.target.closest('[data-edit-slot]');
+      if (editSlotBtn && state.modal && state.modal.kind === 'editMeal') {
+        state.modal.mealType = editSlotBtn.dataset.editSlot;
+        renderModal();
+        return;
+      }
+
+      const scaleBtn = e.target.closest('[data-edit-scale]');
+      if (scaleBtn && state.modal && state.modal.kind === 'editMeal') {
+        const factor = Number(scaleBtn.dataset.editScale) || 1;
+        state.modal.calories = Math.round((Number(state.modal.calories) || 0) * factor);
+        state.modal.protein = round1((Number(state.modal.protein) || 0) * factor);
+        state.modal.carbs = round1((Number(state.modal.carbs) || 0) * factor);
+        state.modal.fat = round1((Number(state.modal.fat) || 0) * factor);
+        state.modal.fiber = round1((Number(state.modal.fiber) || 0) * factor);
+        renderModal();
+        showToast(`Scaled meal by ${factor}x — tap Save Changes.`);
+        return;
+      }
+
+      if (e.target.closest('#btn-edit-recalc') && state.modal && state.modal.kind === 'editMeal') {
+        const em = state.modal;
+        const desc = [em.foodItems, em.notes].filter(Boolean).join('. ') || em.title;
+        if (!desc) {
+          showToast('Enter food items or a note first.', true);
+          return;
+        }
+        em.recalculating = true;
+        renderModal();
+        (async () => {
+          try {
+            let res;
+            if (state.cfg.demoMode || !state.cfg.appsScriptUrl) {
+              await new Promise(r => setTimeout(r, 300));
+              res = runDemoAnalyze(desc, em.mealType, false);
+            } else {
+              res = await apiPost('analyzeMeal', {
+                imageBase64: '',
+                mimeType: '',
+                note: desc,
+                mealType: em.mealType,
+                scanMode: 'fast'
+              });
+            }
+            const items = (res.analysis && res.analysis.items) || [];
+            if (items.length) {
+              em.calories = items.reduce((s, it) => s + Math.round(Number(it.calories) || 0), 0);
+              em.protein = round1(items.reduce((s, it) => s + (Number(it.protein_g) || 0), 0));
+              em.carbs = round1(items.reduce((s, it) => s + (Number(it.carbs_g) || 0), 0));
+              em.fat = round1(items.reduce((s, it) => s + (Number(it.fat_g) || 0), 0));
+              em.fiber = round1(items.reduce((s, it) => s + (Number(it.fiber_g) || 0), 0));
+              showToast('Macros recalculated — tap Save Changes.');
+            }
+          } catch (err) {
+            showToast(err.message || 'Recalculation failed.', true);
+          } finally {
+            if (state.modal === em) {
+              em.recalculating = false;
+              renderModal();
+            }
+          }
+        })();
+        return;
+      }
+
+      if (e.target.closest('#btn-edit-delete') && state.modal && state.modal.kind === 'editMeal') {
+        const idToDel = state.modal.id;
+        state.modal = null;
+        renderModal();
+        removeMeal(idToDel);
+        return;
+      }
+
       if (e.target.closest('#btn-save-meal')) {
         saveCurrentModalMeal(false);
       }
@@ -3133,6 +3330,17 @@
 
     modalSheet.addEventListener('input', (e) => {
       if (!state.modal) return;
+      if (state.modal.kind === 'editMeal') {
+        if (e.target.id === 'em-title') state.modal.title = e.target.value;
+        if (e.target.id === 'em-items') state.modal.foodItems = e.target.value;
+        if (e.target.id === 'em-notes') state.modal.notes = e.target.value;
+        if (e.target.id === 'em-cal') state.modal.calories = Number(e.target.value) || 0;
+        if (e.target.id === 'em-p') state.modal.protein = Number(e.target.value) || 0;
+        if (e.target.id === 'em-c') state.modal.carbs = Number(e.target.value) || 0;
+        if (e.target.id === 'em-f') state.modal.fat = Number(e.target.value) || 0;
+        if (e.target.id === 'em-fib') state.modal.fiber = Number(e.target.value) || 0;
+        return;
+      }
       if (state.modal.kind === 'snap' && state.modal.items && state.modal.items.length) {
         cancelAutoSave();
       }
@@ -3166,6 +3374,35 @@
     });
 
     modalSheet.addEventListener('submit', async (e) => {
+      if (e.target.id === 'edit-meal-form' && state.modal && state.modal.kind === 'editMeal') {
+        e.preventDefault();
+        const em = state.modal;
+        em.saving = true;
+        renderModal();
+        try {
+          await persistMealUpdate({
+            id: em.id,
+            mealType: em.mealType,
+            title: em.title.trim() || 'Logged Meal',
+            foodItems: em.foodItems.trim(),
+            notes: em.notes.trim(),
+            calories: Math.round(Number(em.calories) || 0),
+            protein: round1(em.protein),
+            carbs: round1(em.carbs),
+            fat: round1(em.fat),
+            fiber: round1(em.fiber)
+          });
+          state.modal = null;
+          renderModal();
+          showToast('Meal updated!');
+        } catch (err) {
+          em.saving = false;
+          renderModal();
+          showToast(err.message || 'Failed to update meal.', true);
+        }
+        return;
+      }
+
       if (e.target.id === 'modal-weight-form') {
         e.preventDefault();
         const dateVal = document.getElementById('mw-date').value;

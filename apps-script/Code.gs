@@ -101,6 +101,16 @@ function doPost(e) {
         });
       }
 
+      if (action === 'updateMeal') {
+        var updated = updateMealRow_(ss, body, tz, auth.userId);
+        return jsonOut_({
+          ok: Boolean(updated),
+          error: updated ? undefined : 'Meal ID not found.',
+          meal: updated,
+          dailySeries: readDailySeries_(ss, tz, 14, auth.userId)
+        });
+      }
+
       if (action === 'deleteMeal') {
         var deleted = deleteMealRow_(ss, body.id, auth.userId);
         return jsonOut_({
@@ -583,6 +593,49 @@ function saveMealRow_(ss, body, tz, userId) {
     fiber: fiber,
     notes: notes
   };
+}
+
+function updateMealRow_(ss, body, tz, userId) {
+  if (!body.id) return null;
+  var sheet = ss.getSheetByName('Meals');
+  if (!sheet || sheet.getLastRow() < 2) return null;
+
+  var cols = Math.max(13, sheet.getLastColumn());
+  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, cols).getValues();
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i][0]) === String(body.id) && normalizeUser_(rows[i][12]) === userId) {
+      var rowIdx = i + 2;
+      var mealType = String(body.mealType || rows[i][3] || 'Dinner');
+      var title = String(body.title !== undefined ? body.title : rows[i][4]);
+      var foodItems = String(body.foodItems !== undefined ? body.foodItems : rows[i][5]);
+      var calories = Math.round(Number(body.calories !== undefined ? body.calories : rows[i][6]) || 0);
+      var protein = round1_(body.protein !== undefined ? body.protein : rows[i][7]);
+      var carbs = round1_(body.carbs !== undefined ? body.carbs : rows[i][8]);
+      var fat = round1_(body.fat !== undefined ? body.fat : rows[i][9]);
+      var fiber = round1_(body.fiber !== undefined ? body.fiber : rows[i][10]);
+      var notes = String(body.notes !== undefined ? body.notes : rows[i][11]);
+
+      sheet.getRange(rowIdx, 4, 1, 9).setValues([[
+        mealType, title, foodItems, calories, protein, carbs, fat, fiber, notes
+      ]]);
+
+      return {
+        id: String(rows[i][0]),
+        date: formatDateCell_(rows[i][1], tz),
+        time: formatTimeCell_(rows[i][2], tz),
+        mealType: mealType,
+        title: title,
+        foodItems: foodItems,
+        calories: calories,
+        protein: protein,
+        carbs: carbs,
+        fat: fat,
+        fiber: fiber,
+        notes: notes
+      };
+    }
+  }
+  return null;
 }
 
 function deleteMealRow_(ss, id, userId) {
