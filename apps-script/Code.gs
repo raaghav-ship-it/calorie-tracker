@@ -780,7 +780,7 @@ function appendSallyRow_(ss, body, tz, userId) {
   var sec = round1_(Number(body.durationSec));
   var fmt = String(body.durationFmt || '');
   var exercise = String(body.exercise || 'Push-ups');
-  var completed = sec >= 205 ? 'Yes' : 'No';
+  var completed = (body.completed === true || sec >= 195) ? 'Yes' : 'No';
   var id = String(body.id || ('sally_' + now.getTime()));
 
   sheet.appendRow([dateStr, sec, fmt, timeStr, exercise, completed, id, userId]);

@@ -5,6 +5,7 @@
   const CFG_KEY = 'snapcal_cfg_v1';
   const DEMO_KEY = 'snapcal_demo_v1';
   const THUMB_KEY = 'snapcal_thumbs_v1';
+  const SALLY_SKIP_KEY = 'snapcal_sally_skip_sec';
   const SLOTS = ['Breakfast', 'Lunch', 'Snacks', 'Dinner'];
 
   // --------------------------------------------------------------------------
@@ -379,6 +380,21 @@
   // --------------------------------------------------------------------------
   // APPLICATION STATE
   // --------------------------------------------------------------------------
+  function loadSallySkipSec() {
+    try {
+      const raw = localStorage.getItem(SALLY_SKIP_KEY);
+      if (raw !== null) {
+        const n = Number(raw);
+        if (isFinite(n) && n >= 0 && n <= 60) return n;
+      }
+    } catch (_) {}
+    return 7;
+  }
+
+  function saveSallySkipSec(sec) {
+    try { localStorage.setItem(SALLY_SKIP_KEY, String(sec)); } catch (_) {}
+  }
+
   const state = {
     cfg: loadConfig(),
     activeTab: 'today',
@@ -392,6 +408,7 @@
     sallyLogs: [],
     sallyExercise: 'Push-ups',
     sallyPrepSec: 5,
+    sallySkipSec: loadSallySkipSec(),
     sallyAudioName: '',
     selectedSallyIdx: null,
     weightRangeDays: 30,
@@ -1232,8 +1249,10 @@
 
   const sallyRun = {
     phase: 'idle', // 'idle' | 'countdown' | 'running'
+    saving: false,
     prepLeft: 5,
     elapsedSec: 0,
+    targetSec: SALLY_FULL_SEC,
     startedAt: 0,
     prepId: null,
     timerId: null,
@@ -1243,6 +1262,21 @@
     audioEl: null,
     audioCtx: null
   };
+
+  function getEffectiveSallySkip(buffer) {
+    const raw = Number(state.sallySkipSec);
+    const skip = isFinite(raw) && raw >= 0 ? raw : 7;
+    if (!buffer || !isFinite(buffer.duration)) return skip;
+    return Math.min(skip, Math.max(0, buffer.duration - 5));
+  }
+
+  function getSallyTargetSec() {
+    if (sallyRun.decodedBuffer && isFinite(sallyRun.decodedBuffer.duration)) {
+      const skip = getEffectiveSallySkip(sallyRun.decodedBuffer);
+      return Math.max(10, Math.round(sallyRun.decodedBuffer.duration - skip));
+    }
+    return SALLY_FULL_SEC;
+  }
 
   function formatMmSs(totalSec) {
     const s = Math.max(0, Math.floor(Number(totalSec) || 0));
@@ -1391,8 +1425,9 @@
         render();
       }
     };
+    const skip = getEffectiveSallySkip(sallyRun.decodedBuffer);
     sallyRun.testSource = src;
-    src.start(0);
+    src.start(0, skip);
     render();
   }
 
@@ -1470,12 +1505,13 @@
       const ratio = sallyRun.prepLeft / (state.sallyPrepSec || 5);
       ringEl.style.strokeDashoffset = (circ * (1 - ratio)).toFixed(1);
     } else if (sallyRun.phase === 'running') {
+      const targetSec = sallyRun.targetSec || SALLY_FULL_SEC;
       timeEl.textContent = formatMmSsDec(sallyRun.elapsedSec);
       const cue = sallyRun.currentCue;
       cueEl.textContent = cue === 'UP' ? 'SALLY UP ▲' : cue === 'DOWN' ? 'SALLY DOWN ▼' : 'HOLD READY';
       cueEl.className = 'sally-cue-pill ' + (cue === 'UP' ? 'up' : cue === 'DOWN' ? 'down' : '');
-      ringEl.setAttribute('class', 'sally-ring-progress' + (sallyRun.elapsedSec >= SALLY_FULL_SEC ? ' done' : ''));
-      const ratio = Math.min(1, sallyRun.elapsedSec / SALLY_FULL_SEC);
+      ringEl.setAttribute('class', 'sally-ring-progress' + (sallyRun.elapsedSec >= targetSec ? ' done' : ''));
+      const ratio = Math.min(1, sallyRun.elapsedSec / targetSec);
       ringEl.style.strokeDashoffset = (circ * (1 - ratio)).toFixed(1);
     }
   }
@@ -1533,13 +1569,16 @@
     sallyRun.currentCue = 'UP';
 
     let playingRealSong = false;
+    sallyRun.targetSec = SALLY_FULL_SEC;
     if (ctx && sallyRun.decodedBuffer) {
       try {
+        const skip = getEffectiveSallySkip(sallyRun.decodedBuffer);
         const src = ctx.createBufferSource();
         src.buffer = sallyRun.decodedBuffer;
         src.connect(ctx.destination);
         sallyRun.audioSource = src;
-        src.start(0);
+        sallyRun.targetSec = Math.max(10, Math.round(sallyRun.decodedBuffer.duration - skip));
+        src.start(0, skip);
         playingRealSong = true;
       } catch (_) {}
     }
@@ -1585,7 +1624,7 @@
 
       updateSallyTimerDom();
 
-      if (elapsed >= SALLY_FULL_SEC) {
+      if (elapsed >= (sallyRun.targetSec || SALLY_FULL_SEC)) {
         finishSallyChallenge(true);
       }
     }, 100);
@@ -1595,14 +1634,20 @@
     stopSallyMediaAndTimers();
     sallyRun.phase = 'idle';
     sallyRun.elapsedSec = 0;
+    sallyRun.startedAt = 0;
     render();
   }
 
   async function finishSallyChallenge(completedSong = false) {
-    const durationSec = round1(Math.min(SALLY_FULL_SEC, Math.max(0.5, sallyRun.elapsedSec)));
+    if (sallyRun.saving) return;
+    const targetSec = sallyRun.targetSec || SALLY_FULL_SEC;
+    const liveElapsed = sallyRun.startedAt ? (performance.now() - sallyRun.startedAt) / 1000 : sallyRun.elapsedSec;
+    const rawElapsed = Math.max(sallyRun.elapsedSec || 0, liveElapsed || 0);
+    const durationSec = round1(Math.min(targetSec, Math.max(0.5, rawElapsed)));
     stopSallyMediaAndTimers();
     sallyRun.phase = 'idle';
     sallyRun.elapsedSec = 0;
+    sallyRun.startedAt = 0;
 
     if (durationSec < 2) {
       render();
@@ -1614,14 +1659,30 @@
     const prevBest = state.sallyLogs.reduce((max, x) => Math.max(max, Number(x.durationSec) || 0), 0);
     const isPb = durationSec > prevBest;
 
-    await persistSallyLog({
+    sallyRun.saving = true;
+    render();
+
+    const result = await persistSallyLog({
       date: localTodayIso(),
       time: currentHm(),
       exercise: state.sallyExercise || 'Push-ups',
       durationSec,
       durationFmt,
-      completed: completedSong || durationSec >= SALLY_FULL_SEC
+      completed: completedSong || durationSec >= targetSec
     });
+
+    sallyRun.saving = false;
+    render();
+
+    if (!result || !result.ok) {
+      const msg = (result && result.error) || 'Failed to save Bring Sally Up attempt.';
+      if (/Unknown POST action/i.test(msg)) {
+        showToast('Apps Script needs redeploy (New version) to save Sally logs.', true);
+      } else {
+        showToast(msg, true);
+      }
+      return;
+    }
 
     if (completedSong) {
       showToast(`🏆 Full song completed (${durationFmt})!`);
@@ -1639,17 +1700,17 @@
       store.sallyLogs.push({ id: 'demo_s_' + Date.now(), ...entry });
       saveDemoStore(store);
       state.sallyLogs = store.sallyLogs.slice();
-      render();
-      return;
+      return { ok: true };
     }
 
     try {
       const res = await apiPost('logSally', entry);
-      state.sallyLogs = res.sallyLogs || state.sallyLogs;
-      render();
+      if (Array.isArray(res.sallyLogs)) {
+        state.sallyLogs = res.sallyLogs;
+      }
+      return { ok: true };
     } catch (err) {
-      showToast(err.message || 'Failed to log Sally attempt.', true);
-      render();
+      return { ok: false, error: err && err.message ? err.message : 'Failed to log Sally attempt.' };
     }
   }
 
@@ -1771,8 +1832,9 @@
     const isRunning = sallyRun.phase === 'running';
     const isCountdown = sallyRun.phase === 'countdown';
     const isIdle = sallyRun.phase === 'idle';
+    const displayTargetSec = isRunning ? (sallyRun.targetSec || SALLY_FULL_SEC) : getSallyTargetSec();
 
-    const ringOffset = isIdle ? circ : (isCountdown ? 0 : circ * (1 - Math.min(1, sallyRun.elapsedSec / SALLY_FULL_SEC)));
+    const ringOffset = isIdle ? circ : (isCountdown ? 0 : circ * (1 - Math.min(1, sallyRun.elapsedSec / displayTargetSec)));
 
     const recentRows = logs.slice().reverse().slice(0, 15).map(l => `
       <div class="swipe-row" data-swipe-kind="sally" data-swipe-id="${esc(l.id)}">
@@ -1823,14 +1885,14 @@
             <span id="sally-cue-display" class="sally-cue-pill ${isCountdown ? 'prep' : ''}">
               ${isIdle ? `READY · ${state.sallyPrepSec}S PREP` : (isCountdown ? 'GET IN POSITION' : 'SALLY UP ▲')}
             </span>
-            <span style="font-size:12px; color:var(--muted);" class="tabular">Target 03:25</span>
+            <span style="font-size:12px; color:var(--muted);" class="tabular">Target ${formatMmSs(displayTargetSec)}</span>
           </div>
         </div>
 
         <!-- Big Start / Stop Action Button -->
         ${isIdle ? `
-          <button type="button" id="btn-sally-start" class="sally-big-btn start">
-            ▶ START (${state.sallyPrepSec}s Countdown)
+          <button type="button" id="btn-sally-start" class="sally-big-btn start" ${sallyRun.saving ? 'disabled' : ''}>
+            ${sallyRun.saving ? 'Saving to Google Sheet...' : `▶ START (${state.sallyPrepSec}s Countdown)`}
           </button>
         ` : (isCountdown ? `
           <button type="button" id="btn-sally-cancel" class="sally-big-btn stop">
@@ -1844,27 +1906,39 @@
 
         <!-- Audio Source Bar -->
         <div class="sally-audio-bar">
-          <div style="min-width:0; flex:1;">
-            <div style="font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-              ${state.sallyAudioName ? `🎵 ${esc(state.sallyAudioName)}` : '🗣️ Built-in Voice + Beat Cues'}
+          <div class="sally-audio-top">
+            <div style="min-width:0; flex:1;">
+              <div style="font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                ${state.sallyAudioName ? `🎵 ${esc(state.sallyAudioName)}` : '🗣️ Built-in Voice + Beat Cues'}
+              </div>
+              <div style="font-size:12px; color:var(--muted);">
+                ${state.sallyAudioName ? `Saved offline · starts at ${state.sallySkipSec}s` : 'Load MP3, M4A, or WAV once for the real song'}
+              </div>
             </div>
-            <div style="font-size:12px; color:var(--muted);">
-              ${state.sallyAudioName ? 'Saved offline · plays automatically at 0s' : 'Load MP3, M4A, or WAV once for the real song'}
-            </div>
-          </div>
-          <div style="display:flex; gap:6px; shrink:0;">
-            ${state.sallyAudioName ? `
-              <button type="button" id="btn-sally-test-audio" class="btn btn-secondary btn-sm" ${!isIdle ? 'disabled' : ''}>
-                ${sallyRun.testSource ? '■ Stop' : '▶ Test'}
+            <div style="display:flex; gap:6px; flex-shrink:0;">
+              ${state.sallyAudioName ? `
+                <button type="button" id="btn-sally-test-audio" class="btn btn-secondary btn-sm" ${!isIdle ? 'disabled' : ''}>
+                  ${sallyRun.testSource ? '■ Stop' : '▶ Test'}
+                </button>
+              ` : ''}
+              <button type="button" id="btn-sally-pick-audio" class="btn btn-secondary btn-sm" ${!isIdle ? 'disabled' : ''}>
+                ${state.sallyAudioName ? 'Change' : 'Load Song'}
               </button>
-            ` : ''}
-            <button type="button" id="btn-sally-pick-audio" class="btn btn-secondary btn-sm" ${!isIdle ? 'disabled' : ''}>
-              ${state.sallyAudioName ? 'Change' : 'Load Song'}
-            </button>
-            ${state.sallyAudioName ? `
-              <button type="button" id="btn-sally-clear-audio" class="btn btn-secondary btn-sm" ${!isIdle ? 'disabled' : ''}>×</button>
-            ` : ''}
+              ${state.sallyAudioName ? `
+                <button type="button" id="btn-sally-clear-audio" class="btn btn-secondary btn-sm" ${!isIdle ? 'disabled' : ''}>×</button>
+              ` : ''}
+            </div>
           </div>
+          ${state.sallyAudioName ? `
+            <div class="sally-skip-row">
+              <span style="font-size:12px; color:var(--muted); font-weight:600;">Pre-skip intro</span>
+              <div class="chip-group">
+                ${[0, 5, 7, 10].map(sec => `
+                  <button type="button" class="chip-btn ${state.sallySkipSec === sec ? 'active' : ''}" data-sally-skip="${sec}" ${!isIdle ? 'disabled' : ''}>${sec}s</button>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
         </div>
       </section>
 
@@ -2970,6 +3044,16 @@
       const sallyPrep = e.target.closest('[data-sally-prep]');
       if (sallyPrep && sallyRun.phase === 'idle') {
         state.sallyPrepSec = Number(sallyPrep.dataset.sallyPrep) || 5;
+        render();
+        return;
+      }
+
+      const sallySkip = e.target.closest('[data-sally-skip]');
+      if (sallySkip && sallyRun.phase === 'idle') {
+        const nextSkip = Number(sallySkip.dataset.sallySkip);
+        state.sallySkipSec = isFinite(nextSkip) ? nextSkip : 7;
+        saveSallySkipSec(state.sallySkipSec);
+        if (sallyRun.testSource) stopSallyMediaAndTimers();
         render();
         return;
       }
